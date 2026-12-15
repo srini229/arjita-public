@@ -1,0 +1,35 @@
+v {xschem version=3.4.5 file_version=1.2
+* Centre-tapped spiral inductor (bench/primitives/gen_inductor.py, KLayout
+* PCell ind_spiral). model = ind_t<turns>_d<outer>_w<width>_s<space>, um,
+* "p" for a decimal point (ind_t2_d60_w1p6_s1p6); its SPICE model comes from
+* `python3 -m bench.primitives.gen_inductor ... --spice`.
+}
+G {}
+K {type=primitive
+format="@spiceprefix@name @pinlist @model"
+template="name=L1
+model=ind_t3_d90_w5_s3
+spiceprefix=X"
+}
+V {}
+S {}
+E {}
+L 4 0 -40 0 -30 {}
+L 4 0 30 0 40 {}
+A 4 0 -22.5 7.5 270 180 {}
+A 4 0 -7.5 7.5 270 180 {}
+A 4 0 7.5 7.5 270 180 {}
+A 4 0 22.5 7.5 270 180 {}
+L 4 -30 0 0 0 {}
+L 4 10 0 30 0 {}
+L 4 10 -5 10 5 {}
+B 5 -2.5 -42.5 2.5 -37.5 {name=a dir=inout propag=1 pinnumber=1}
+B 5 -2.5 37.5 2.5 42.5 {name=b dir=inout propag=1 pinnumber=2}
+B 5 -32.5 -2.5 -27.5 2.5 {name=ct dir=inout propag=1 pinnumber=3}
+B 5 27.5 -2.5 32.5 2.5 {name=sub dir=inout propag=1 pinnumber=4}
+T {@name} 12.5 -37.5 0 0 0.2 0.2 {}
+T {@model} 12.5 17.5 0 0 0.15 0.15 {}
+T {a} 3.75 -45 0 0 0.12 0.12 {}
+T {b} 3.75 37.5 0 0 0.12 0.12 {}
+T {ct} -27.5 -12.5 0 0 0.12 0.12 {}
+T {sub} 17.5 -12.5 0 0 0.12 0.12 {}

@@ -1,0 +1,35 @@
+--- a/magic_lvs_to_lvsdb.py
++++ b/magic_lvs_to_lvsdb.py
+@@ -76,7 +76,13 @@
+         # W/L in these netlists are already in microns as written (no
+         # meter->micron conversion needed) -- and magic/netgen write
+         # lowercase "w="/"l=" while xschem writes uppercase "W="/"L="
+-        device.set_parameter("W", float(params.get("W", params.get("w", 0.0))))
++        # "m=4" is four of this device in parallel. Magic extracts four
++        # devices, merged into one of 4 x W in build_lvsdb(), so the
++        # schematic's one device gets its total width too (netgen does the
++        # same with M). xschem's W already is the total over the fingers
++        # (nf), so nf needs nothing here.
++        mult = float(params.get("M", params.get("m", params.get("MULT", params.get("mult", 1.0)))) or 1.0)
++        device.set_parameter("W", float(params.get("W", params.get("w", 0.0))) * mult)
+         device.set_parameter("L", float(params.get("L", params.get("l", 0.0))))
+         return True
+ 
+@@ -200,8 +206,17 @@
+         device.set_parameter("PS", params.get("ps", 0.0))
+         device.set_parameter("PD", params.get("pd", 0.0))
+ 
++    # Magic extracts every finger (nf) and every copy (m) of a transistor as
++    # a device of its own, where the schematic has one. Merge the parallel
++    # ones (same gate, bulk, source/drain and L; W adds up) on both sides
++    # before comparing, as netgen does -- without this every layout with a
++    # multi-finger or m > 1 transistor shows as a mismatch here while
++    # comp.out says "Circuits match uniquely".
++    lvs.netlist().combine_devices()
++
+     ref = pya.Netlist()
+     ref.read(ref_spice, pya.NetlistSpiceReader(MagicSubcircuitDeviceReader()))
++    ref.combine_devices()
+     lvs.reference = ref
+ 
+     lvs.compare(pya.NetlistComparer())

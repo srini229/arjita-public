@@ -1,0 +1,552 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<klayout-macro>
+ <description>Nets Panel</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>true</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut>Ctrl+Shift+N</shortcut>
+ <show-in-menu>true</show-in-menu>
+ <group-name>arjita_route</group-name>
+ <menu-path>arjita_menu>end("Arjita").end</menu-path>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+
+# A list of every labelled net in the current layout, docked into the main
+# window like the Layers / Cells panels (movable, tabbable, floatable). It
+# opens with KLayout (this macro runs at startup); Arjita > Nets Panel or
+# Ctrl+Shift+N brings it back after closing. Selecting nets highlights them
+# in the view; the buttons zoom to them or rip up the wires the router painted.
+#
+# Tracing is KLayout's own NetTracer, seeded at every label of the net with
+# a connectivity built from layers.json's via stacks (ka.NetTraceRule, tested
+# headlessly in test/test_klayout_net_trace_fast.py). A net whose labels
+# land on more than one connected piece is listed as broken with its
+# fragment count -- what Route Net / Route All Nets would join.
+#
+# The list comes from a cache kept in the layout (bin/klayout_net_cache.py,
+# persisted meta info "hanan_nets_cache": per net its fragment count, bbox
+# and labels; saved with the layout, never marking it modified). A layout
+# whose cache matches it is listed without tracing; otherwise it is traced
+# once and the cache written. A net's shapes are traced when it is selected.
+# Edits are followed: twice a second, while the panel is shown (or the layout
+# has a cache), a cheap fingerprint, a digest of the edited cell's shapes and
+# KLayout's undo history are checked; once an edit has settled for a second,
+# only the nets the changed area (or a changed label) reaches are traced
+# again. Refresh traces everything.
+#
+# "Delete routing" (button, or right-click on the selected nets, which also
+# offers "Route") removes only shapes Route Net / Route All Nets
+# painted for that net (they carry its name as GDS property
+# ka.ROUTE_NET_PROP): device pins, hand-drawn metal and power-grid straps
+# are never touched. It is one Edit > Undo step, like routing itself.
+
+import importlib, os, shutil, sys, time
+import pya
+from pya import (Qt, QWidget, QDockWidget, QVBoxLayout, QHBoxLayout, QLabel,
+                 QListWidget, QPushButton, QAbstractItemView, QMenu, QTimer)
+
+TITLE = "Nets"
+MAX_MARKERS = 4000   # merged polygons per highlight; a view with more stalls
+TICK_MS = 500        # how often edits are looked for
+SETTLE_S = 1.0       # an edit is followed once nothing changed for this long
+DEBUG = bool(os.environ.get("HANAN_NETS_DEBUG"))   # each decision on stdout
+
+
+# the router's modules this macro uses, dependencies first
+ROUTER_MODULES = ("klayout_autocomplete", "klayout_net_actions", "klayout_net_cache")
+
+# ---- router lookup: identical in every router macro (test/test_klayout_macro_lookup.py) ----
+# This macro's own repository first: <repo>/router/klayout/pymacros/<this>
+# (a symlink in ~/.klayout/pymacros is followed) -> <repo>/router/bin and
+# <repo>/router/hanan_router. $HANAN_ROUTER_DIR and the hanan_router on $PATH
+# are only fallbacks (a copied macro, the image): a shell that still points
+# them at an older checkout cannot shadow this one's newer modules.
+_MACRO_FILE = globals().get("__file__")
+OWN_ROUTER_DIR = (os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(_MACRO_FILE)), "..", ".."))
+                  if _MACRO_FILE else None)
+
+
+def _find_router():
+    """This repository's hanan_router, else the one on $PATH, else
+    $HANAN_ROUTER_DIR/hanan_router: the first executable one, or None."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    for c in (os.path.join(OWN_ROUTER_DIR, "hanan_router") if OWN_ROUTER_DIR else None,
+              shutil.which("hanan_router"), os.path.join(d, "hanan_router") if d else None):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.realpath(c)
+    return None
+
+
+def _router_dirs(router_bin):
+    """Where the router's Python modules are looked for, in order: this
+    repository's router/bin, $HANAN_ROUTER_DIR/bin (or the dir itself), then
+    beside the router binary (bin/, or the binary's own dir)."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    rd = os.path.dirname(router_bin) if router_bin else None
+    out = []
+    for c in (os.path.join(OWN_ROUTER_DIR, "bin") if OWN_ROUTER_DIR else None,
+              os.path.join(d, "bin") if d else None, d, os.path.join(rd, "bin") if rd else None, rd):
+        if c and os.path.normpath(c) not in out:
+            out.append(os.path.normpath(c))
+    return out
+
+
+def _import_router(names, router_bin):
+    """(modules, None): `names` (dependencies first) imported from the first
+    of _router_dirs() that has every one of them -- reloaded each time, as
+    KLayout keeps one Python for the whole session, and never a copy loaded
+    earlier from another directory. Or (None, why): which module failed and
+    its error, or which files each directory tried lacks."""
+    tried = _router_dirs(router_bin)
+    found = [c for c in tried if all(os.path.isfile(os.path.join(c, n + ".py")) for n in names)]
+    if not found:
+        lines = [f"  {c}: no " + ", ".join(n + ".py" for n in names
+                                           if not os.path.isfile(os.path.join(c, n + ".py")))
+                 for c in tried] or ["  (none: no router beside this macro, none on $PATH, "
+                                     "$HANAN_ROUTER_DIR unset)"]
+        return None, ("the router's Python modules (" + ", ".join(n + ".py" for n in names)
+                      + ") are not all in any directory tried:\n" + "\n".join(lines)
+                      + "\nSet $HANAN_ROUTER_DIR to the router directory of an Arjita checkout.")
+    bindir = found[0]
+    if bindir in sys.path:
+        sys.path.remove(bindir)
+    sys.path.insert(0, bindir)       # first: no older checkout on sys.path shadows it
+    mods = []
+    for n in names:
+        try:
+            m = sys.modules.get(n)
+            if m is not None and os.path.dirname(os.path.realpath(getattr(m, "__file__", None) or "")) \
+                    != os.path.realpath(bindir):
+                del sys.modules[n]   # loaded from another directory earlier this session
+                m = None
+            mods.append(importlib.reload(m) if m is not None else importlib.import_module(n))
+        except Exception as e:       # ImportError, or the module itself failing
+            return None, f"importing {n} from {bindir} failed: {type(e).__name__}: {e}"
+    return mods, None
+# ---- end router lookup ----
+
+
+ROUTER_BIN = _find_router()
+_mods, IMPORT_PROBLEM = _import_router(ROUTER_MODULES, ROUTER_BIN)
+ka, na, nc = _mods or (None, None, None)
+
+# $HANAN_LAYERS_JSON, else the placer's sky130 layers beside this router in
+# the unified Arjita repository (<repo>/router/klayout/pymacros/<this> ->
+# <repo>/placer/bench/primitives/lib; a symlinked macro is followed)
+LAYERS_JSON = os.environ.get("HANAN_LAYERS_JSON") or os.path.normpath(os.path.join(
+    os.path.dirname(os.path.realpath(globals().get("__file__") or ".")), "..", "..", "..",
+    "placer", "bench", "primitives", "lib", "sky130.layers.json"))
+
+
+def _say(text):
+    """A "nets: " line on stdout (the Arjita launcher's KLayout tab shows them). Never raises."""
+    try:
+        for line in str(text).splitlines():
+            if line.strip():
+                print(f"nets: {line}", flush=True)
+    except Exception:
+        pass
+
+
+def _undo_id():
+    """What Edit > Undo / Redo would take back (KLayout gives the
+    transactions' texts, not ids): it moves with most edits made in the GUI."""
+    try:
+        m = pya.Application.instance().main_window().manager()
+        return (m.transaction_for_undo(), m.transaction_for_redo(), m.has_undo(), m.has_redo())
+    except Exception:
+        return None
+
+
+class NetPanel(QWidget):
+    """The panel's contents; lives in a QDockWidget on the main window. It
+    always works on the current view, so switching layout tabs is followed
+    instead of the panel holding on to the view it was opened from.
+
+    nets: {name: {"fragments", "bbox", "labels"[, "polygons"]}} of the
+    current cell (klayout_net_cache.NetState.nets); names: the listed order,
+    broken nets first, then by name -- row i of the list is names[i]."""
+
+    def __init__(self, parent=None):
+        QWidget.__init__(self, parent)
+        self.markers = []
+        self.nets = {}
+        self.names = []
+        self.marker_view = None
+        self.state = None          # nc.NetState of the current cell
+        self.key = None            # whose state it is: (file, cell)
+        self.states = {}           # key -> (NetState, its token), for switching between views
+        self.seen = None           # (fingerprint, undo state, digest) last looked at
+        self.listed = None         # ... as of the state listed (what the snapshot must match)
+        self.pending = False       # an edit seen, not yet settled
+        self.changed_at = 0.0      # when the last change was seen
+        self.failures = 0
+        self.quiet_until = 0.0
+        self.digest = (None, None)  # (cells, edit digest) as last computed
+        self.digest_wait = 0        # ticks until the next one (spaced out on big cells)
+        self.stats = {"traced": 0, "from_cache": 0, "kept": 0, "incremental": 0, "full_update": 0}
+
+        lay = QVBoxLayout()
+        lay.setContentsMargins(4, 4, 4, 4)
+        self.summary = QLabel("[no layout]")
+        self.summary.setWordWrap(True)
+        lay.addWidget(self.summary)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.itemSelectionChanged(lambda: self.highlight())
+        self.list.itemDoubleClicked(lambda item: self.zoom())
+        # Right-click on the selected nets: Route / Delete routing
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested(lambda pos: self.context_menu(pos))
+        lay.addWidget(self.list)
+
+        row = QHBoxLayout()
+        for text, fn in (("Refresh", self.refresh), ("Zoom to", self.zoom),
+                         ("Delete routing", self.rip_up)):
+            b = QPushButton(text)
+            b.clicked(lambda checked=False, fn=fn: fn())
+            row.addWidget(b)
+        lay.addLayout(row)
+        self.setLayout(lay)
+
+        # a view or cellview change asks for sync() once the event is over
+        self.kick_timer = QTimer(self)
+        self.kick_timer.setSingleShot(True)
+        self.kick_timer.interval = 0
+        self.kick_timer.timeout(lambda: self._guarded(self.sync))
+        # the snapshot an incremental update compares with, taken right after
+        # a layout is listed from its cache
+        self.snap_timer = QTimer(self)
+        self.snap_timer.setSingleShot(True)
+        self.snap_timer.interval = 0
+        self.snap_timer.timeout(lambda: self._guarded(self.snapshot))
+        self.tick_timer = QTimer(self)
+        self.tick_timer.interval = TICK_MS
+        self.tick_timer.timeout(lambda: self._guarded(self.tick))
+        self.tick_timer.start()
+
+    # -- data -------------------------------------------------------------
+    def view(self):
+        return pya.LayoutView.current()
+
+    def cellview(self):
+        v = self.view()
+        cv = v.active_cellview() if v is not None else None
+        return cv if cv is not None and cv.is_valid() else None
+
+    @staticmethod
+    def _key(cv):
+        return (cv.filename(), cv.cell.name)
+
+    def _token(self, cv, fresh=False):
+        """(fingerprint, undo state, edit digest of the shown and the edited
+        cell). The digest is what sees a wire end dragged inside the layer's
+        extent; it costs ~2 ms per 1000 shapes, so on a big cell it is taken
+        every few ticks only (at most ~5% of the time)."""
+        cells = [cv.cell] + ([cv.ctx_cell()] if cv.ctx_cell_index() != cv.cell_index else [])
+        key = tuple(c.cell_index() for c in cells)
+        if fresh or self.digest[0] != key or self.digest_wait <= 0:
+            t = time.time()
+            self.digest = (key, nc.edit_digest(cv.layout(), cells, LAYERS_JSON))
+            self.digest_wait = min(20, int((time.time() - t) / 0.025))
+        else:
+            self.digest_wait -= 1
+        return (nc.fingerprint(cv.layout(), cv.cell, LAYERS_JSON), _undo_id(), self.digest[1])
+
+    def _guarded(self, fn):
+        """Timers and view events call in here: an exception is reported once
+        on stdout and the watch pauses (with backoff) instead of a dialog a second."""
+        if time.time() < self.quiet_until:
+            return
+        try:
+            fn()
+            self.failures = 0
+        except Exception as e:                   # noqa: BLE001 -- reported, never raised into Qt
+            self.failures += 1
+            self.quiet_until = time.time() + min(60, 2 ** self.failures)
+            _say(f"panel update failed ({type(e).__name__}: {e}); retrying in "
+                 f"{min(60, 2 ** self.failures)} s -- Refresh traces everything")
+
+    def kick(self):
+        self.kick_timer.start()
+
+    def _set(self, cv, state):
+        """Make `state` the current one, store it in the layout, list it."""
+        key = self._key(cv) if cv is not None else None
+        if cv is not None and state is not None:
+            nc.write_cache(cv.layout(), state)
+            self.seen = self.listed = self._token(cv, fresh=True)
+            self.states[key] = (state, self.listed)
+        else:
+            self.seen = self.listed = None
+        same = key is not None and key == self.key
+        self.state = state
+        self.key = key
+        self.pending = False
+        self.show_list(cv, keep_selection=same)
+
+    def _update(self, cv):
+        """nc.update of the current state, or a full trace if that fails."""
+        try:
+            return nc.update(cv.layout(), cv.cell, LAYERS_JSON, self.state)
+        except Exception as e:                   # noqa: BLE001 -- the full trace is the answer then
+            _say(f"incremental update failed ({type(e).__name__}: {e}); tracing everything")
+            return nc.full_trace(cv.layout(), cv.cell, LAYERS_JSON), {"mode": "full", "reason": "failed"}
+
+    def sync(self):
+        """List the current cell's nets, when another one is shown: kept in
+        memory, else from the layout's cache (no trace), else traced. A state
+        in memory that the layout has moved on from is updated incrementally.
+        Edits to the cell already listed are tick()'s."""
+        t0 = time.time()
+        cv = self.cellview()
+        if cv is None:
+            if self.key is not None or self.names:
+                self._set(None, None)
+            return
+        if self.state is not None and self._key(cv) == self.key:
+            return
+        ly, cell = cv.layout(), cv.cell
+        fp = nc.fingerprint(ly, cell, LAYERS_JSON)
+        st, token = self.states.get(self._key(cv), (None, None))
+        if st is not None and st.top == cell.name and token == self._token(cv, fresh=True):
+            self.stats["kept"] += 1
+        elif st is not None and st.snapshot is not None and st.top == cell.name:
+            self.state = st
+            st, info = self._update(cv)
+            self.stats["incremental" if info["mode"] != "full" else "full_update"] += 1
+        else:
+            cached = nc.read_cache(ly, cell, LAYERS_JSON, fp)
+            if cached is not None:
+                st = cached
+                self.stats["from_cache"] += 1
+                self.snap_timer.start()
+            else:
+                t = time.time()
+                st = nc.full_trace(ly, cell, LAYERS_JSON)
+                self.stats["traced"] += 1
+                _say(f"traced {len(st.nets)} nets of {cell.name} in {time.time() - t:.1f} s")
+        self._set(cv, st)
+        self.stats["last_sync_s"] = round(time.time() - t0, 3)
+
+    def snapshot(self):
+        """The layout as its cache describes it -- only if nothing changed since
+        it was listed (an edit in between: no snapshot, and the update that
+        follows traces everything)."""
+        cv = self.cellview()
+        if cv is not None and self.state is not None and self.state.snapshot is None \
+                and self.key == self._key(cv) and self._token(cv, fresh=True) == self.listed:
+            self.state.snapshot = nc.take_snapshot(cv.layout(), cv.cell, LAYERS_JSON)
+
+    def refresh(self):
+        """Trace every net of the current cell now (Refresh, and the macros
+        after they route): the list, the cache and the snapshot all anew."""
+        self.clear_markers()
+        cv = self.cellview()
+        st = None
+        if cv is not None:
+            st = nc.full_trace(cv.layout(), cv.cell, LAYERS_JSON)
+            self.stats["traced"] += 1
+        self._set(cv, st)
+
+    def tick(self):
+        """Every TICK_MS: follow an edit once it has settled for SETTLE_S."""
+        cv = self.cellview()
+        if cv is None:
+            if self.key is not None:
+                self.sync()
+            return
+        if self._key(cv) != self.key or self.state is None:
+            if DEBUG:
+                _say(f"tick: sync, key {self._key(cv)} vs {self.key}, state {self.state is not None}")
+            self.sync()                  # a view change no event told us of
+            return
+        dock = getattr(pya.Application.instance(), "_arjita_net_dock", None)
+        if not ((dock is not None and dock.isVisible()) or nc.has_cache(cv.layout())):
+            return
+        view = self.view()
+        if view is not None and view.is_transacting():
+            return                       # routing / an ECO in progress
+        token = self._token(cv)
+        if DEBUG:
+            _say(f"tick: token {token} seen {self.seen} pending {self.pending}")
+        if token != self.seen:
+            if not self.pending:
+                # a save while the edit settles must not keep the old nets
+                nc.invalidate_cache(cv.layout())
+            self.seen, self.pending, self.changed_at = token, True, time.time()
+            return
+        if not self.pending or time.time() - self.changed_at < SETTLE_S:
+            return
+        t = time.time()
+        st, info = self._update(cv)
+        self.stats["incremental" if info["mode"] != "full" else "full_update"] += 1
+        if info["mode"] != "none":
+            _say(f"{info['mode']} update in {time.time() - t:.1f} s: "
+                 + (", ".join(info.get("retraced", [])) or info.get("reason", "")))
+        self._set(cv, st)
+
+    def show_list(self, cv, keep_selection=True):
+        keep = set(self.selected()) if keep_selection else set()
+        self.clear_markers()
+        self.list.blockSignals(True)
+        try:
+            self.list.clear()
+            self.nets = self.state.nets if self.state is not None else {}
+            self.names = self.state.names() if self.state is not None else []
+            broken = 0
+            for n in self.names:
+                k = self.nets[n]["fragments"]
+                broken += k > 1
+                # addItem, not QListWidgetItem(text, list): in KLayout's Qt
+                # binding the latter never shows up in the list
+                self.list.addItem(f"{n}   ({k} fragments -- broken)" if k > 1 else n)
+            for i, n in enumerate(self.names):
+                if n in keep:
+                    self.list.item(i).setSelected(True)
+        finally:
+            self.list.blockSignals(False)
+        self.summary.setText(f"{len(self.names)} nets, {broken} broken   [{cv.cell.name}]"
+                             if cv is not None else "[no layout]")
+        if keep & set(self.names):
+            self.highlight()
+
+    def selected(self):
+        return [self.names[self.list.row(it)] for it in self.list.selectedItems()
+                if 0 <= self.list.row(it) < len(self.names)]
+
+    # -- view -------------------------------------------------------------
+    def clear_markers(self):
+        for m in self.markers:
+            m._destroy()
+        self.markers = []
+        self.marker_view = None
+
+    def highlight(self):
+        self.clear_markers()
+        cv = self.cellview()
+        if cv is None or self.state is None:
+            return
+        self.marker_view = self.view()
+        ly = cv.layout()
+        dbu = ly.dbu
+        region = pya.Region()
+        rule = None
+        for n in self.selected():
+            if "polygons" not in self.nets.get(n, {}):
+                rule = rule or ka.NetTraceRule(ly, cv.cell, LAYERS_JSON)
+            for _li, p in nc.net_polygons(ly, cv.cell, LAYERS_JSON, self.state, n, rule):
+                region.insert(p)
+        for p in region.merged().each():
+            if len(self.markers) >= MAX_MARKERS:
+                break
+            m = pya.Marker(self.marker_view)
+            m.set(p.to_dtype(dbu))
+            m.color = 0xff00ff
+            m.frame_color = 0xff00ff
+            m.dither_pattern = 2
+            m.line_width = 2
+            self.markers.append(m)
+
+    def zoom(self):
+        cv = self.cellview()
+        box = pya.Box()
+        for n in self.selected():
+            box += self.nets[n]["bbox"]
+        if cv is not None and not box.empty():
+            self.view().zoom_box(box.to_dtype(cv.layout().dbu).enlarged(1.0, 1.0))
+
+    def context_menu(self, pos):
+        if not self.selected():
+            return
+        menu = QMenu(self.list)
+        route = menu.addAction("Route")
+        route.triggered(lambda checked=False: self.route())
+        delete = menu.addAction("Delete routing")
+        delete.triggered(lambda checked=False: self.rip_up())
+        menu.exec_(self.list.mapToGlobal(pos))
+
+    def route(self):
+        na.gui_run("route", self.selected(), ROUTER_BIN, LAYERS_JSON)
+
+    def rip_up(self):
+        na.gui_run("delete", self.selected(), ROUTER_BIN, LAYERS_JSON)
+
+
+def _warn(title, text):
+    """A warning box, its text also on stdout as "nets: " lines (the Arjita
+    launcher's KLayout tab shows them).  Printing never raises."""
+    _say(text)
+    pya.MessageBox.warning(title, text, pya.MessageBox.Ok)
+
+
+def _kick(*_args, why=""):
+    if DEBUG:
+        _say(f"kick: {why}")
+    panel = getattr(pya.Application.instance(), "_arjita_net_panel", None)
+    if panel is not None:
+        panel.kick()
+
+
+def _watch(view):
+    """Follow `view`'s layouts: a file opened in it, a cellview added or
+    removed, another one made active."""
+    if view is None:
+        return
+    view.on_file_open += lambda *a: _kick(why="file open")
+    view.on_cellviews_changed += lambda *a: _kick(why="cellviews changed")
+    view.on_active_cellview_changed += lambda *a: _kick(why="active cellview changed")
+
+
+def _install():
+    app = pya.Application.instance()
+    mw = app.main_window()
+    if mw is None:                       # batch mode (klayout -b / -z)
+        return
+    startup = not getattr(app, "_arjita_net_panel_ran", False)
+    app._arjita_net_panel_ran = True
+    problem = None
+    if ka is None or nc is None:
+        problem = f"The Nets panel's modules could not be loaded: {IMPORT_PROBLEM}"
+    elif not os.path.isfile(LAYERS_JSON):
+        problem = f"layers.json not found at {LAYERS_JSON} -- set $HANAN_LAYERS_JSON."
+    if problem:
+        if startup:
+            _say(problem)                # no dialog while KLayout starts
+        else:
+            _warn(TITLE, problem)
+        return
+    dock = getattr(app, "_arjita_net_dock", None)
+    if dock is None:
+        # A dock on the main window, like Layers / Cells: drag it to either
+        # side or the bottom, tab it with other panels, or float it out. The
+        # object name lets KLayout's saved window state put it back in place.
+        # Held on the application object so it outlives this macro run.
+        dock = QDockWidget(TITLE, mw)
+        dock.setObjectName("arjita_nets_dock")
+        panel = NetPanel(dock)
+        dock.setWidget(panel)
+        dock.visibilityChanged(lambda visible: panel.kick() if visible else panel.clear_markers())
+        mw.addDockWidget(Qt.RightDockWidgetArea, dock)
+        app._arjita_net_dock = dock
+        app._arjita_net_panel = panel   # `dock.widget` is a property here, not a call
+        mw.on_current_view_changed += lambda *a: _kick(why="current view changed")
+        mw.on_view_created += lambda index: (_watch(mw.view(index)), _kick(why="view created"))
+        mw.on_view_closed += lambda *a: _kick(why="view closed")
+        for i in range(mw.views()):
+            _watch(mw.view(i))
+    dock.show()
+    dock.raise_()
+    panel = app._arjita_net_panel
+    panel._guarded(panel.sync)          # listed on return, as the macros that run this expect
+
+
+_install()
+]]></text>
+</klayout-macro>

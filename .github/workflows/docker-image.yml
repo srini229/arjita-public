@@ -1,0 +1,134 @@
+# Build the Arjita image for linux/amd64 and linux/arm64, each on a native
+# GitHub-hosted runner with the repository's own script (docker/build.sh), run
+# the four demos in it (docker/check-image.sh), and push it to Docker Hub:
+#
+#   srampr/arjita-public:<tag>-amd64     the two images
+#   srampr/arjita-public:<tag>-arm64
+#   srampr/arjita-public:<tag>           both under one name: docker pulls the
+#                                        one for the machine it runs on
+#
+# It runs
+#   - on every push to main, so after every merged pull request: pushed as
+#     latest, which is then the image of main's newest commit;
+#   - by hand (Actions > Docker image > Run workflow): the tag given there
+#     (latest unless changed), pushed unless "Push to Docker Hub" is unticked;
+#   - on a git tag v*: pushed as that tag, and as latest;
+#   - on a pull request that touches the image's build or a demo (the check
+#     runs the demos): built and checked, nothing pushed.
+#
+# Pushing needs two repository secrets: DOCKERHUB_USERNAME and DOCKERHUB_TOKEN
+# (a Docker Hub access token that may write to the image's repository). An
+# image is pushed only after its check passed, and the multi-arch name only
+# when both were.
+name: Docker image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Image tag
+        default: latest
+      push:
+        description: Push to Docker Hub
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - docker/**
+      - demo/**
+      - router/src/**
+      - router/include/**
+      - router/Makefile
+      - .github/workflows/docker-image.yml
+
+permissions:
+  contents: read
+
+# One run at a time per branch or tag. A pull request's newer run replaces its
+# older one; runs on main are never cut short (one may be pushing): a newer one
+# waits its turn, and of several waiting only the newest is kept.
+concurrency:
+  group: docker-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: srampr/arjita-public
+  # by hand: the tag given; a git tag: its name; main: latest; a pull request: check (never pushed)
+  IMAGE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_type == 'tag' && github.ref_name || github.event_name == 'push' && 'latest' || 'check' }}
+  PUSH: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push) }}
+
+jobs:
+  build:
+    name: ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Name the image
+        run: echo "NAME=$IMAGE:$IMAGE_TAG-${{ matrix.arch }}" >> "$GITHUB_ENV"
+
+      # before the build: a missing or wrong secret stops the run here, not after an hour
+      - name: Log in to Docker Hub
+        if: env.PUSH == 'true'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # the runner's own architecture: no emulation (build.sh: git archive of this commit, docker build)
+      - name: Build
+        run: |
+          df -h / | tail -1
+          TAG="$NAME" docker/build.sh
+          docker image inspect "$NAME" --format '{{.Architecture}} {{.Size}} bytes, arjita {{index .Config.Labels "arjita.commit"}}'
+          test "$(docker image inspect "$NAME" --format '{{.Architecture}}')" = "${{ matrix.arch }}"
+
+      # the four demos through the menus; a runner has 2 to 4 cores, so each circuit gets more time
+      - name: Check (place, route and LVS the four demos in the image)
+        run: ARJITA_CHECK_TIMEOUT=1500 docker/check-image.sh "$NAME"
+
+      - name: Keep what the check wrote
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-out-${{ matrix.arch }}
+          path: docker/check-out
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Push
+        if: env.PUSH == 'true'
+        run: docker push "$NAME"
+
+  manifest:
+    name: multi-arch tag
+    needs: build
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.push)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: One name for both architectures
+        run: |
+          names=(-t "$IMAGE:$IMAGE_TAG")
+          # a release (git tag v*) is also the newest image
+          if [ "${{ github.ref_type }}" = tag ]; then names+=(-t "$IMAGE:latest"); fi
+          docker buildx imagetools create "${names[@]}" "$IMAGE:$IMAGE_TAG-amd64" "$IMAGE:$IMAGE_TAG-arm64"
+          docker buildx imagetools inspect "$IMAGE:$IMAGE_TAG"

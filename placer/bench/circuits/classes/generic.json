@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "generic",
+  "title": "Generic",
+  "order": 0,
+  "traits": [],
+  "presets": {},
+  "setup": []
+}

@@ -1,0 +1,176 @@
+<?xml version="1.0" encoding="utf-8"?>
+<klayout-macro>
+ <description>Run Magic LVS (placement)</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>false</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut/>
+ <show-in-menu>true</show-in-menu>
+ <group-name>Sky130</group-name>
+ <menu-path>Sky130>end("Sky130").end</menu-path>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+# Magic LVS of the layout AS IT IS IN KLAYOUT against the netlist the
+# xschem flow's placement must match.
+#
+# "Run Magic LVS" (the course macro) runs on the layout file saved on disk
+# -- after Route All Nets that is still the unrouted placement unless you
+# saved -- and asks for a *.spice netlist, where xschem's own netlist lacks
+# the dummies finger arrays and interleaved cells carry (the user's LDO
+# failed LVS on one floating dummy PMOS) and an old one has old sizes (the
+# user's latch: W 1 vs 10, which netgen still calls "match uniquely" before
+# listing the property errors). This one:
+#   1. writes the current layout (routing included) to <work>/<top>_lvs.gds
+#   2. takes the placement's LVS netlist (klayout_autocomplete.
+#      placement_lvs_netlist); asks only if there is none
+#   3. runs /cad/share/pdk/scripts/run_magic_lvs.sh there, shows the verdict
+#      (property errors count as a failure) and why
+import importlib, os, shutil, subprocess, sys
+import pya
+
+
+# the router's modules this macro uses, dependencies first
+ROUTER_MODULES = ("klayout_autocomplete",)
+
+# ---- router lookup: identical in every router macro (test/test_klayout_macro_lookup.py) ----
+# This macro's own repository first: <repo>/router/klayout/pymacros/<this>
+# (a symlink in ~/.klayout/pymacros is followed) -> <repo>/router/bin and
+# <repo>/router/hanan_router. $HANAN_ROUTER_DIR and the hanan_router on $PATH
+# are only fallbacks (a copied macro, the image): a shell that still points
+# them at an older checkout cannot shadow this one's newer modules.
+_MACRO_FILE = globals().get("__file__")
+OWN_ROUTER_DIR = (os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(_MACRO_FILE)), "..", ".."))
+                  if _MACRO_FILE else None)
+
+
+def _find_router():
+    """This repository's hanan_router, else the one on $PATH, else
+    $HANAN_ROUTER_DIR/hanan_router: the first executable one, or None."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    for c in (os.path.join(OWN_ROUTER_DIR, "hanan_router") if OWN_ROUTER_DIR else None,
+              shutil.which("hanan_router"), os.path.join(d, "hanan_router") if d else None):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.realpath(c)
+    return None
+
+
+def _router_dirs(router_bin):
+    """Where the router's Python modules are looked for, in order: this
+    repository's router/bin, $HANAN_ROUTER_DIR/bin (or the dir itself), then
+    beside the router binary (bin/, or the binary's own dir)."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    rd = os.path.dirname(router_bin) if router_bin else None
+    out = []
+    for c in (os.path.join(OWN_ROUTER_DIR, "bin") if OWN_ROUTER_DIR else None,
+              os.path.join(d, "bin") if d else None, d, os.path.join(rd, "bin") if rd else None, rd):
+        if c and os.path.normpath(c) not in out:
+            out.append(os.path.normpath(c))
+    return out
+
+
+def _import_router(names, router_bin):
+    """(modules, None): `names` (dependencies first) imported from the first
+    of _router_dirs() that has every one of them -- reloaded each time, as
+    KLayout keeps one Python for the whole session, and never a copy loaded
+    earlier from another directory. Or (None, why): which module failed and
+    its error, or which files each directory tried lacks."""
+    tried = _router_dirs(router_bin)
+    found = [c for c in tried if all(os.path.isfile(os.path.join(c, n + ".py")) for n in names)]
+    if not found:
+        lines = [f"  {c}: no " + ", ".join(n + ".py" for n in names
+                                           if not os.path.isfile(os.path.join(c, n + ".py")))
+                 for c in tried] or ["  (none: no router beside this macro, none on $PATH, "
+                                     "$HANAN_ROUTER_DIR unset)"]
+        return None, ("the router's Python modules (" + ", ".join(n + ".py" for n in names)
+                      + ") are not all in any directory tried:\n" + "\n".join(lines)
+                      + "\nSet $HANAN_ROUTER_DIR to the router directory of an Arjita checkout.")
+    bindir = found[0]
+    if bindir in sys.path:
+        sys.path.remove(bindir)
+    sys.path.insert(0, bindir)       # first: no older checkout on sys.path shadows it
+    mods = []
+    for n in names:
+        try:
+            m = sys.modules.get(n)
+            if m is not None and os.path.dirname(os.path.realpath(getattr(m, "__file__", None) or "")) \
+                    != os.path.realpath(bindir):
+                del sys.modules[n]   # loaded from another directory earlier this session
+                m = None
+            mods.append(importlib.reload(m) if m is not None else importlib.import_module(n))
+        except Exception as e:       # ImportError, or the module itself failing
+            return None, f"importing {n} from {bindir} failed: {type(e).__name__}: {e}"
+    return mods, None
+# ---- end router lookup ----
+
+
+
+def _say(text):
+    """`text` on stdout as "lvs: " lines (non-blank ones), flushed -- the
+    Arjita launcher's KLayout tab shows them.  Never raises."""
+    try:
+        for line in str(text).splitlines():
+            if line.strip():
+                print(f"lvs: {line}", flush=True)
+    except Exception:
+        pass
+
+
+def _box(kind, text):
+    """MessageBox.<kind> (warning, critical, info), its text also on stdout."""
+    _say(text)
+    getattr(pya.MessageBox, kind)("Run Magic LVS (placement)", text, pya.MessageBox.Ok)
+
+
+_mods, IMPORT_PROBLEM = _import_router(ROUTER_MODULES, _find_router())
+if _mods is None:
+    _box("critical", f"The router's modules could not be loaded: {IMPORT_PROBLEM}")
+    sys.exit(0)
+ka = _mods[0]
+
+LVS_SCRIPT = os.environ.get("MAGIC_LVS_SCRIPT", "/cad/share/pdk/scripts/run_magic_lvs.sh")
+mw = pya.Application.instance().main_window()
+view = mw.current_view()
+if view is None or view.active_cellview().layout() is None:
+    _box("warning", "No layout is open.")
+    sys.exit(0)
+cv = view.active_cellview()
+layout = cv.layout()
+top = cv.cell.name if cv.cell is not None else layout.top_cell().name
+
+placement_json = getattr(pya.Application.instance(), "_sfp_placement_json", None)
+netlist = ka.placement_lvs_netlist(placement_json, top)
+if netlist is None and cv.filename():
+    beside = os.path.join(os.path.dirname(cv.filename()), f"{top}.lvs.sp")
+    netlist = beside if os.path.isfile(beside) else None
+if netlist is None:
+    netlist = pya.FileDialog.ask_open_file_name(
+        "Schematic netlist (the placement's <top>.lvs.sp carries the array dummies)", ".",
+        "SPICE (*.sp *.spice *.cir)")
+    if not netlist or not os.path.isfile(netlist):
+        sys.exit(0)
+
+work = os.path.dirname(netlist)
+gds = os.path.join(work, f"{top}_lvs.gds")
+layout.write(gds)
+
+try:
+    subprocess.run(["rm", "-f", "comp.out"], cwd=work)
+    proc = subprocess.run([LVS_SCRIPT, gds, netlist, top], cwd=work, capture_output=True, text=True)
+except OSError as exc:
+    _box("critical", f"{LVS_SCRIPT}: {exc}")
+    sys.exit(0)
+comp = os.path.join(work, "comp.out")
+text = open(comp).read() if os.path.isfile(comp) else (proc.stdout + proc.stderr)[-4000:]
+files = f"Layout (as in KLayout): {gds}\nNetlist: {netlist}\nReport: {comp}"
+if ka.lvs_matched(text):
+    _box("info", f"Circuits match uniquely.\n\n{files}")
+else:
+    why = "\n".join(ka.lvs_failure_lines(text)) or text[-1500:]
+    _box("warning", f"LVS FAILED\n\n{why}\n\n{files}")
+ ]]></text>
+</klayout-macro>

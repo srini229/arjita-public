@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<klayout-macro>
+ <description>Create Corridor</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>false</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut>Ctrl+Shift+C</shortcut>
+ <show-in-menu>true</show-in-menu>
+ <group-name>arjita_route</group-name>
+ <menu-path>arjita_menu>end("Arjita").end</menu-path>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+
+# Draw a corridor for one net: a path on the guide layer 996/0 that the
+# router then routes the net along (Route Net, Route All Nets, the Nets
+# panel's Route).
+#
+# Select the net in the Nets panel (Arjita > Nets Panel) and run this. It
+# makes 996/0 the current layer -- created, listed and shown if it was not --
+# and starts KLayout's path tool: click the corridor's points and
+# double-click the last. The finished path is tagged with the net (GDS
+# property 102 = "net:<name>", ka.tag_corridor), as one more undo step, and
+# the tool goes back to Select.
+#
+# A tagged corridor is its net's alone: the net routes along it wherever the
+# other corridors lie, and no other net takes it. That is what settles
+# corridors that overlap or start at the same pin -- by distance alone each
+# is nearest to both nets. With no net selected the path is a free corridor,
+# as one drawn by hand with the path tool: the nearest broken net without a
+# corridor of its own takes it. A second corridor drawn for a net retires
+# its first (retagged "net-old:<name>": it steers nothing and stays on the
+# layer to be deleted).
+#
+# To see which net a corridor is for: select it, Q (Properties), User
+# Properties.
+#
+# Thin, like the other macros: the logic is klayout_net_actions.py's
+# gui_create_corridor and klayout_autocomplete.py's tag_corridor /
+# net_corridor_paths, tested headlessly (test/test_klayout_net_actions.py,
+# test/test_klayout_corridor.py).
+
+import importlib, os, shutil, sys
+import pya
+
+# the router's modules this macro uses, dependencies first
+ROUTER_MODULES = ("klayout_autocomplete", "klayout_net_actions")
+
+# ---- router lookup: identical in every router macro (test/test_klayout_macro_lookup.py) ----
+# This macro's own repository first: <repo>/router/klayout/pymacros/<this>
+# (a symlink in ~/.klayout/pymacros is followed) -> <repo>/router/bin and
+# <repo>/router/hanan_router. $HANAN_ROUTER_DIR and the hanan_router on $PATH
+# are only fallbacks (a copied macro, the image): a shell that still points
+# them at an older checkout cannot shadow this one's newer modules.
+_MACRO_FILE = globals().get("__file__")
+OWN_ROUTER_DIR = (os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(_MACRO_FILE)), "..", ".."))
+                  if _MACRO_FILE else None)
+
+
+def _find_router():
+    """This repository's hanan_router, else the one on $PATH, else
+    $HANAN_ROUTER_DIR/hanan_router: the first executable one, or None."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    for c in (os.path.join(OWN_ROUTER_DIR, "hanan_router") if OWN_ROUTER_DIR else None,
+              shutil.which("hanan_router"), os.path.join(d, "hanan_router") if d else None):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.realpath(c)
+    return None
+
+
+def _router_dirs(router_bin):
+    """Where the router's Python modules are looked for, in order: this
+    repository's router/bin, $HANAN_ROUTER_DIR/bin (or the dir itself), then
+    beside the router binary (bin/, or the binary's own dir)."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    rd = os.path.dirname(router_bin) if router_bin else None
+    out = []
+    for c in (os.path.join(OWN_ROUTER_DIR, "bin") if OWN_ROUTER_DIR else None,
+              os.path.join(d, "bin") if d else None, d, os.path.join(rd, "bin") if rd else None, rd):
+        if c and os.path.normpath(c) not in out:
+            out.append(os.path.normpath(c))
+    return out
+
+
+def _import_router(names, router_bin):
+    """(modules, None): `names` (dependencies first) imported from the first
+    of _router_dirs() that has every one of them -- reloaded each time, as
+    KLayout keeps one Python for the whole session, and never a copy loaded
+    earlier from another directory. Or (None, why): which module failed and
+    its error, or which files each directory tried lacks."""
+    tried = _router_dirs(router_bin)
+    found = [c for c in tried if all(os.path.isfile(os.path.join(c, n + ".py")) for n in names)]
+    if not found:
+        lines = [f"  {c}: no " + ", ".join(n + ".py" for n in names
+                                           if not os.path.isfile(os.path.join(c, n + ".py")))
+                 for c in tried] or ["  (none: no router beside this macro, none on $PATH, "
+                                     "$HANAN_ROUTER_DIR unset)"]
+        return None, ("the router's Python modules (" + ", ".join(n + ".py" for n in names)
+                      + ") are not all in any directory tried:\n" + "\n".join(lines)
+                      + "\nSet $HANAN_ROUTER_DIR to the router directory of an Arjita checkout.")
+    bindir = found[0]
+    if bindir in sys.path:
+        sys.path.remove(bindir)
+    sys.path.insert(0, bindir)       # first: no older checkout on sys.path shadows it
+    mods = []
+    for n in names:
+        try:
+            m = sys.modules.get(n)
+            if m is not None and os.path.dirname(os.path.realpath(getattr(m, "__file__", None) or "")) \
+                    != os.path.realpath(bindir):
+                del sys.modules[n]   # loaded from another directory earlier this session
+                m = None
+            mods.append(importlib.reload(m) if m is not None else importlib.import_module(n))
+        except Exception as e:       # ImportError, or the module itself failing
+            return None, f"importing {n} from {bindir} failed: {type(e).__name__}: {e}"
+    return mods, None
+# ---- end router lookup ----
+
+
+router_bin = _find_router()
+# Reloaded on every run (see _import_router): KLayout keeps one Python for
+# the session, so an edited module takes effect on the next run.
+_mods, IMPORT_PROBLEM = _import_router(ROUTER_MODULES, router_bin)
+ka, na = _mods or (None, None)
+
+if na is None:
+    _text = f"The router's modules could not be loaded: {IMPORT_PROBLEM}"
+    print(f"route: {_text}", flush=True)
+    pya.MessageBox.warning("Create Corridor", _text, pya.MessageBox.Ok)
+else:
+    na.gui_create_corridor("Create Corridor")
+
+ ]]></text>
+</klayout-macro>

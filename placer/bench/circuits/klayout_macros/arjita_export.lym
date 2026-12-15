@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<klayout-macro>
+ <description>Export design (.arjita)</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>false</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut/>
+ <show-in-menu>true</show-in-menu>
+ <group-name>arjita_export</group-name>
+ <menu-path>arjita_menu>end("Arjita").end</menu-path>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+
+# Export this layout's design (every level of its schematic) as .arjita bundles.
+
+import os, sys
+import pya
+
+
+def _sfp_root():
+    """The placer: the checkout this macro file is in (a symlink in
+    ~/.klayout/pymacros is followed) -- a shell's $SFP_ROOT may still name an
+    older checkout -- else $SFP_ROOT (a copied macro), else the Arjita image's."""
+    here = globals().get("__file__")
+    mine = os.path.join(os.path.dirname(os.path.realpath(here)), "..", "..", "..") if here else None
+    for d in (mine, os.environ.get("SFP_ROOT"), "/opt/arjita/placer", "/opt/arjita/signal_flow_placer"):
+        if d and os.path.isfile(os.path.join(d, "bench", "circuits", "arjita_link.py")):
+            return os.path.normpath(d)
+    return None
+
+
+_root = _sfp_root()
+if _root is not None:
+    _dir = os.path.join(_root, "bench", "circuits", "klayout_macros")
+    if _dir not in sys.path:
+        sys.path.insert(0, _dir)
+import arjita_export_app
+arjita_export_app.export_current()
+
+]]></text>
+</klayout-macro>

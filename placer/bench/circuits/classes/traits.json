@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "traits": [
+    {
+      "name": "matched",
+      "title": "Matched devices",
+      "cell_keys": [],
+      "instance_keys": [
+        "symm",
+        "interleave",
+        "interleave_sym",
+        "gate_contacts"
+      ],
+      "klayout": [
+        "Route All Nets",
+        "Run Magic LVS (placement)"
+      ]
+    },
+    {
+      "name": "array",
+      "title": "Regular array",
+      "cell_keys": [
+        "placer",
+        "aspect",
+        "cell_choice",
+        "style",
+        "rows",
+        "tile",
+        "order",
+        "columns",
+        "gap"
+      ],
+      "instance_keys": [],
+      "klayout": [
+        "Route Hierarchy"
+      ]
+    },
+    {
+      "name": "sensitive",
+      "title": "Sensitive nets",
+      "cell_keys": [
+        "route_grid",
+        "route_shield",
+        "route_trunk",
+        "route_merge",
+        "route_margin"
+      ],
+      "instance_keys": [
+        "shield"
+      ],
+      "klayout": [
+        "Shield Selected Nets...",
+        "Generate Power Grid"
+      ]
+    },
+    {
+      "name": "power",
+      "title": "Power delivery",
+      "cell_keys": [],
+      "instance_keys": [
+        "pwr_grid",
+        "shield",
+        "gate_contacts",
+        "gr"
+      ],
+      "klayout": [
+        "Generate Power Grid",
+        "Shield Selected Nets..."
+      ]
+    }
+  ]
+}

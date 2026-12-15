@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "dac",
+  "title": "DAC",
+  "order": 4,
+  "traits": [
+    "array",
+    "sensitive",
+    "matched"
+  ],
+  "presets": {
+    "unit": {
+      "placer": "pythonic-cpsat",
+      "aspect": "0.7,1.5"
+    },
+    "latch": {
+      "style": "stdcell",
+      "rows": "3"
+    },
+    "row": {
+      "tile": "row",
+      "gap": "0.5"
+    },
+    "array": {
+      "tile": "column",
+      "gap": "0.5"
+    },
+    "top": {
+      "gap": "3",
+      "route_merge": "1"
+    }
+  },
+  "setup": [],
+  "roles": {
+    "unit": {
+      "title": "Unit cell",
+      "preset": "unit"
+    },
+    "latch": {
+      "title": "Latch",
+      "preset": "latch"
+    },
+    "row": {
+      "title": "Row of units",
+      "preset": "row"
+    },
+    "array": {
+      "title": "Array of rows",
+      "preset": "array"
+    },
+    "top": {
+      "title": "DAC top",
+      "preset": "top"
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# build products
+/router/hanan_router
+/router/bin/*.o
+/router/bin/*.d
+# the router's run logs (it writes them in its working directory)
+route.log
+err.log
+# the docker build's staged sources, and what check-image.sh writes
+/docker/src/
+/docker/check-out/
+__pycache__/
+*.pyc
+# everything the flow writes beside a demo schematic (demo/README.md)
+/demo/*/*
+!/demo/*/README.md
+!/demo/*/*.sch
+# the PDK's fixed-layout devices, when link_klayout_cells.sh links them in
+/placer/bench/pdk/sky130_klayout_pdk/python/cells/fixed_devices
+# KaHyPar's preset, which users copy in themselves (GPL-3.0, not bundled)
+/placer/scripts/cut_kKaHyPar_sea20.ini

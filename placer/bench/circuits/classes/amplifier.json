@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "amplifier",
+  "title": "Amplifier / OTA",
+  "order": 1,
+  "traits": [
+    "matched"
+  ],
+  "presets": {},
+  "setup": [
+    "detect",
+    "interleave_dp_sym",
+    "interleave_cm"
+  ]
+}

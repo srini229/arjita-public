@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "comparator",
+  "title": "Comparator / latch",
+  "order": 2,
+  "traits": [
+    "matched"
+  ],
+  "presets": {},
+  "setup": [
+    "detect",
+    "interleave_xc_sym",
+    "interleave_dp_sym"
+  ]
+}

@@ -1,0 +1,337 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<klayout-macro>
+ <description>Generate Power Grid</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>false</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut/>
+ <show-in-menu>true</show-in-menu>
+ <group-name>arjita_route</group-name>
+ <menu-path>arjita_menu>end("Arjita").end</menu-path>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+
+# Build a strap-mesh power grid for the nets the schematic marked with
+# `pwr_grid=1` on their own net label (xschem side: sfp_place.tcl's
+# sfp_write_pwr_grid_json), and drop it straight into the live layout.
+#
+# `shield=VSS` beside `pwr_grid=1` on a net's label (e.g. a bias) puts a VSS
+# strap on each side of each of that net's straps, so no signal routes right
+# beside it; both nets must be on the grid. The shields are whole only when
+# the grid goes in before Route All Nets (else the routing has the tracks):
+# the summary says how much of them was kept. On a routed layout, right-click
+# a strap, Shield Selected Nets..., which deletes the routing and the grid,
+# draws the grid again with the shields and routes every net. The values a
+# run takes (layers, stride, widen) are kept beside the placement JSON
+# (<stem>.pwr_grid_settings.json) and offered next time, so that redraw is the
+# same grid.
+#
+# All the strap-layout logic (pitch/width from layers.json, carving around
+# existing metal, via stitching at crossings, stranded-piece removal)
+# already exists and is tested in hanan_router/bin/gen_pwr_grid.py. This
+# macro imports it as a Python module and calls its functions directly
+# (straps/carve/stitch/single_mesh), rather than shelling out to its CLI:
+# the CLI's own --avoid/-p flags need a LEF and hanan_router's native
+# placement.json to tell carve() what existing metal to avoid, but this
+# live session already has that same information as plain pya.Region
+# shapes -- reading it straight off the live cell is simpler than
+# synthesizing a LEF+placement.json just to hand back to the CLI, and
+# skipping carve() entirely (an earlier version of this macro did, using
+# -g/-o and a before/after GDS diff) left new strap fragments touching
+# existing pins with no DRC clearance at all -- confirmed empirically as a
+# real short between every net on the block.
+#
+# The straps come back labelled with the real net name, so "Complete All
+# Nets" / "Complete Net" treat the grid as just another island of that net
+# -- no change needed to klayout_autocomplete.py at all.
+
+import importlib, json, os, shutil, sys
+import pya
+from pya import Qt, QDialog, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit
+
+DEFAULT_STRIDE = "4"
+# 1.0 (bare minimum layer width) leaves no room for a via's own cut plus its
+# enclosure margin at a strap crossing -- stitch() then silently skips every
+# crossing (confirmed empirically: at widen=1.0 every crossing here comes out
+# ~10x10nm against a via that needs 150x150nm plus 65nm enclosure on a side),
+# leaving each layer's straps floating, unconnected to each other. 3.0 is
+# comfortably wide enough on every metal in this PDK's via table.
+DEFAULT_WIDEN = "3.0"
+
+
+# the router's modules this macro uses, dependencies first
+ROUTER_MODULES = ("gen_pwr_grid", "klayout_pwr_grid")
+
+# ---- router lookup: identical in every router macro (test/test_klayout_macro_lookup.py) ----
+# This macro's own repository first: <repo>/router/klayout/pymacros/<this>
+# (a symlink in ~/.klayout/pymacros is followed) -> <repo>/router/bin and
+# <repo>/router/hanan_router. $HANAN_ROUTER_DIR and the hanan_router on $PATH
+# are only fallbacks (a copied macro, the image): a shell that still points
+# them at an older checkout cannot shadow this one's newer modules.
+_MACRO_FILE = globals().get("__file__")
+OWN_ROUTER_DIR = (os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(_MACRO_FILE)), "..", ".."))
+                  if _MACRO_FILE else None)
+
+
+def _find_router():
+    """This repository's hanan_router, else the one on $PATH, else
+    $HANAN_ROUTER_DIR/hanan_router: the first executable one, or None."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    for c in (os.path.join(OWN_ROUTER_DIR, "hanan_router") if OWN_ROUTER_DIR else None,
+              shutil.which("hanan_router"), os.path.join(d, "hanan_router") if d else None):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.realpath(c)
+    return None
+
+
+def _router_dirs(router_bin):
+    """Where the router's Python modules are looked for, in order: this
+    repository's router/bin, $HANAN_ROUTER_DIR/bin (or the dir itself), then
+    beside the router binary (bin/, or the binary's own dir)."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    rd = os.path.dirname(router_bin) if router_bin else None
+    out = []
+    for c in (os.path.join(OWN_ROUTER_DIR, "bin") if OWN_ROUTER_DIR else None,
+              os.path.join(d, "bin") if d else None, d, os.path.join(rd, "bin") if rd else None, rd):
+        if c and os.path.normpath(c) not in out:
+            out.append(os.path.normpath(c))
+    return out
+
+
+def _import_router(names, router_bin):
+    """(modules, None): `names` (dependencies first) imported from the first
+    of _router_dirs() that has every one of them -- reloaded each time, as
+    KLayout keeps one Python for the whole session, and never a copy loaded
+    earlier from another directory. Or (None, why): which module failed and
+    its error, or which files each directory tried lacks."""
+    tried = _router_dirs(router_bin)
+    found = [c for c in tried if all(os.path.isfile(os.path.join(c, n + ".py")) for n in names)]
+    if not found:
+        lines = [f"  {c}: no " + ", ".join(n + ".py" for n in names
+                                           if not os.path.isfile(os.path.join(c, n + ".py")))
+                 for c in tried] or ["  (none: no router beside this macro, none on $PATH, "
+                                     "$HANAN_ROUTER_DIR unset)"]
+        return None, ("the router's Python modules (" + ", ".join(n + ".py" for n in names)
+                      + ") are not all in any directory tried:\n" + "\n".join(lines)
+                      + "\nSet $HANAN_ROUTER_DIR to the router directory of an Arjita checkout.")
+    bindir = found[0]
+    if bindir in sys.path:
+        sys.path.remove(bindir)
+    sys.path.insert(0, bindir)       # first: no older checkout on sys.path shadows it
+    mods = []
+    for n in names:
+        try:
+            m = sys.modules.get(n)
+            if m is not None and os.path.dirname(os.path.realpath(getattr(m, "__file__", None) or "")) \
+                    != os.path.realpath(bindir):
+                del sys.modules[n]   # loaded from another directory earlier this session
+                m = None
+            mods.append(importlib.reload(m) if m is not None else importlib.import_module(n))
+        except Exception as e:       # ImportError, or the module itself failing
+            return None, f"importing {n} from {bindir} failed: {type(e).__name__}: {e}"
+    return mods, None
+# ---- end router lookup ----
+
+
+router_bin = _find_router()
+_mods, IMPORT_PROBLEM = _import_router(ROUTER_MODULES, router_bin)
+gpg = _mods[0] if _mods else None
+kpg = _mods[1] if _mods else None
+
+# $HANAN_LAYERS_JSON, else the placer's sky130 layers beside this router in
+# the unified Arjita repository (<repo>/router/klayout/pymacros/<this> ->
+# <repo>/placer/bench/primitives/lib; a symlinked macro is followed)
+LAYERS_JSON = os.environ.get("HANAN_LAYERS_JSON") or os.path.normpath(os.path.join(
+    os.path.dirname(os.path.realpath(globals().get("__file__") or ".")), "..", "..", "..",
+    "placer", "bench", "primitives", "lib", "sky130.layers.json"))
+
+
+def _say(text):
+    """`text` on stdout as "pwr-grid: " lines (non-blank ones), flushed -- the
+    Arjita launcher's KLayout tab shows them.  Never raises."""
+    try:
+        for line in str(text).splitlines():
+            if line.strip():
+                print(f"pwr-grid: {line}", flush=True)
+    except Exception:
+        pass
+
+
+def _warn(text):
+    _say(text)
+    pya.MessageBox.warning("Generate Power Grid", text, pya.MessageBox.Ok)
+
+
+class PwrGridDialog(QDialog):
+    """Confirms the net list and lets the strap stride/widen/layer range be
+    set before a run that adds metal across the whole block -- same
+    QDialog/QLineEdit/QDialogButtonBox pattern as the other sfp macros."""
+
+    def __init__(self, parent, nets, settings, shield_lines=()):
+        QDialog.__init__(self)
+        self.parent = parent
+        self.setWindowTitle("Generate Power Grid")
+        if parent is not None:
+            self.move(parent.geometry.center())
+
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel(f"Grid for: {', '.join(nets)}"))
+        for line in shield_lines:
+            layout.addWidget(QLabel(line))
+
+        stride_row = QHBoxLayout()
+        stride_row.addWidget(QLabel("Stride (tracks per strap, comma list bottom-up):"))
+        self.stride_edit = QLineEdit(",".join(str(x) for x in settings["strides"]))
+        stride_row.addWidget(self.stride_edit)
+        layout.addLayout(stride_row)
+
+        widen_row = QHBoxLayout()
+        widen_row.addWidget(QLabel("Widen (strap width x layer width):"))
+        self.widen_edit = QLineEdit(str(settings["widen"]))
+        widen_row.addWidget(self.widen_edit)
+        layout.addLayout(widen_row)
+
+        bottom_row = QHBoxLayout()
+        bottom_row.addWidget(QLabel("Bottom grid layer:"))
+        self.bottom_edit = QLineEdit(settings["bottom"] or "")
+        bottom_row.addWidget(self.bottom_edit)
+        layout.addLayout(bottom_row)
+
+        top_row = QHBoxLayout()
+        top_row.addWidget(QLabel("Top grid layer:"))
+        self.top_edit = QLineEdit(settings["top"] or "")
+        top_row.addWidget(self.top_edit)
+        layout.addLayout(top_row)
+
+        self.buttonBox = QDialogButtonBox(self)
+        self.ok = self.buttonBox.addButton(QDialogButtonBox.Ok)
+        self.cancel = self.buttonBox.addButton(QDialogButtonBox.Cancel)
+        self.ok.clicked(lambda button: self.accept())
+        self.cancel.clicked(lambda button: self.reject())
+        layout.addWidget(self.buttonBox)
+        self.setLayout(layout)
+
+    def strides(self):
+        txt = self.stride_edit.text.strip() or DEFAULT_STRIDE
+        try:
+            return [int(x) for x in txt.split(",") if x.strip()] or [1]
+        except ValueError:
+            return [1]
+
+    def widen(self):
+        try:
+            return float(self.widen_edit.text.strip() or DEFAULT_WIDEN)
+        except ValueError:
+            return 1.0
+
+    def bottom(self):
+        return self.bottom_edit.text.strip() or None
+
+    def top(self):
+        return self.top_edit.text.strip() or None
+
+
+mw = pya.Application.instance().main_window()
+view = pya.LayoutView.current()
+if view is None:
+    _warn("No layout is open.")
+    sys.exit(0)
+
+cv = view.active_cellview()
+if cv is None or not cv.is_valid():
+    _warn("No active cell view.")
+    sys.exit(0)
+
+if not pya.Application.instance().is_editable():
+    _warn("This layout is open in viewer (read-only) mode, so nothing can be "
+        "painted back into it.\n\nSwitch to editor mode (the button at the "
+        "left of the toolbar, or restart klayout with -e) and try again.")
+    sys.exit(0)
+
+if gpg is None:
+    _warn(f"The router's power-grid module could not be loaded: {IMPORT_PROBLEM}")
+    sys.exit(0)
+if not os.path.isfile(LAYERS_JSON):
+    _warn(f"layers.json not found at {LAYERS_JSON} -- set $HANAN_LAYERS_JSON "
+        "to the one for this design's technology.")
+    sys.exit(0)
+
+placement_json = getattr(pya.Application.instance(), "_sfp_placement_json", None)
+if not placement_json or not os.path.isfile(placement_json):
+    _warn("No placement sidecar found for this session (expected to be set "
+        "by sfp_build_pcells.py when this schematic was placed). Save the "
+        "schematic in xschem at least once first.")
+    sys.exit(0)
+
+data = json.loads(open(placement_json).read())
+nets = data.get("pwr_grid_nets", [])
+# shield=<quiet net> on a grid net's label: a strap of the quiet net on each
+# side of the net's straps (both nets on the grid; klayout_pwr_grid.flat_shield)
+shield, shield_problems = kpg.flat_shield(data)
+for line in shield_problems:
+    _say(line)
+if not nets:
+    _warn("No net is marked with pwr_grid=1 on its net label in xschem -- "
+        "nothing to build a grid for." + ("\n\n" + "\n".join(shield_problems) if shield_problems else ""))
+    sys.exit(0)
+
+js = json.loads(open(LAYERS_JSON).read())
+layers_table = gpg.layer_table(js)
+routable = [e["Layer"] for e in js.get("Abstraction", [])
+            if layers_table.get(e.get("Layer"), {}).get("dir") in ("H", "V")]
+
+# what this placement's grid last ran with (a redraw is the same grid), else
+# layers.json's power-grid range or the top two signal metals
+dialog = PwrGridDialog(mw, nets, kpg.grid_settings(js, placement_json),
+                       [f"Shield: {n} between {q} lines" for n, q in shield.items()] + shield_problems)
+if not dialog.exec_():
+    sys.exit(0)
+settings = {"bottom": dialog.bottom(), "top": dialog.top(), "strides": dialog.strides(),
+            "widen": dialog.widen()}
+
+layout = cv.layout()
+cell = cv.cell
+view.transaction("generate power grid")
+try:
+    # straps + cuts tagged with their net and origin "pwr_grid" (rip-up and the
+    # hand-wiring audit treat them as that net's wiring), one label per strap
+    # on the strap's own layer, a pin label for a pin of the block
+    # (klayout_pwr_grid.draw_flat_grid); nothing drawn on a problem
+    plan, problem = kpg.draw_flat_grid(layout, cell, js, data, settings)
+finally:
+    view.commit()
+if problem:
+    _warn(problem + (f" Use names from: {', '.join(routable)}." if plan is None else ""))
+    sys.exit(0)
+try:
+    kpg.save_grid_settings(placement_json, settings)
+except OSError as e:
+    _say(f"settings not kept beside {placement_json}: {e}")
+
+gl, total_cuts = plan["layers"], sum(len(v) for v in plan["cuts"].values())
+trimmed, dropped, stranded = plan["trimmed"], plan["dropped"], plan["stranded"]
+view.zoom_fit()
+summary = (f"grid layers {', '.join(gl)}: " +
+           ", ".join(f"{n} {c} shape(s)" for n, c in plan["added"].items()) +
+           f", {total_cuts} stitch via(s) at layer crossings")
+if trimmed or dropped or stranded:
+    summary += f" ({trimmed} cut around existing metal, {dropped} dropped, {stranded} stranded removed)"
+if shield:
+    summary += f"; {plan['shields']} shield line(s), {100 * plan['shield_cover']:.0f}% of their length kept"
+_say(summary)
+if shield and plan["shield_cover"] < 0.9:
+    _warn(f"Only {100 * plan['shield_cover']:.0f}% of the shield lines beside {', '.join(shield)} fit: "
+          f"metal already on {', '.join(gl)} took the rest.\n\nShields are whole when the grid goes in "
+          "before the other nets route: undo, delete the routing, then Generate Power Grid, then "
+          "Route All Nets -- or right-click the net, Shield Selected Nets..., which does all of that.")
+else:
+    mw.message(f"sfp: power grid -- {summary}", 8000)
+
+ ]]></text>
+</klayout-macro>

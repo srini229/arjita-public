@@ -1,0 +1,82 @@
+# Topologies that Detect primitives (bench/circuits/topology.py) looks for,
+# in this order. A user file -- ~/.config/sfp/topologies.yaml, a
+# topologies.yaml next to the schematic, or `topology.py --patterns FILE` --
+# adds its own after these; an entry with an existing tag replaces it, and
+# {tag: XX, enabled: false} switches one off.
+#
+# An entry:
+#   tag       short name; instances get "<tag><n>:<role>" in their topo= property
+#   name      shown in the summary
+#   group     false: tag the matching devices only (no group, no highlight)
+#   devices   role -> pattern for one FET:
+#               type    nfet | pfet | a full model name (default: any FET)
+#               d g s b net: $X a variable -- the same net wherever $X appears;
+#                       $X* a variable of its own for every device of the role;
+#                       * or absent: any net; anything else: that net by name
+#               count   1 (default), 2, 1+, 2+, 0+ ... -- a counted role takes
+#                       every device that fits, once its variables are bound
+#   constraints (all optional):
+#     matched      true: same model, L, finger width and total fingers (nf*m);
+#                  [[role, role], ...]: within each list only
+#     same         [type, l, w, fingers]: those equal across the group
+#     distinct     [[$A, $B], ...] nets that must differ; [$D*] all different
+#     supply       [$X]: must be a supply net;  not_supply: [$X]: must not be
+#     not_diode    true: no device with d == g
+#     excluded_by  [tags]: skip devices already in a group of these tags
+#     min_devices  the group needs at least this many devices
+#     ratio        role: each device's total width over the first one of it
+#   symmetry  (optional) placement symmetry, by role, for every match:
+#               - {axis: V, pairs: [[a, b], ...], selfsym: [tail]}
+#             one entry per axis (V: a vertical mirror line, H: horizontal);
+#             roles must be single devices (count 1). Detect primitives writes
+#             it into the instances' symm= (a new axis number per match) unless
+#             one of them already has a symm= of the user's. Save schematic as
+#             topology takes it from the template's own symm= properties.
+topologies:
+  - tag: CM
+    name: current mirror
+    devices:
+      ref: {d: $G, g: $G, s: $S, count: 1+}
+      out: {d: $D*, g: $G, s: $S, count: 0+}
+    constraints:
+      same: [type, l]
+      min_devices: 2
+      ratio: ref
+
+  - tag: XC
+    name: cross-coupled pair
+    devices:
+      a: {d: $X, g: $Y, s: $S}
+      b: {d: $Y, g: $X, s: $S}
+    constraints:
+      matched: true
+      distinct: [[$X, $Y]]
+      excluded_by: [XC]
+
+  - tag: DP
+    name: differential pair
+    devices:
+      a: {d: $DA, g: $GA, s: $T}
+      b: {d: $DB, g: $GB, s: $T}
+    constraints:
+      matched: true
+      not_supply: [$T]
+      distinct: [[$DA, $DB], [$GA, $GB]]
+      not_diode: true
+      excluded_by: [XC, DP]
+
+  - tag: MP
+    name: matched pair (common gate/source)
+    devices:
+      dev: {d: $D*, g: $G, s: $S, count: 2+}
+    constraints:
+      matched: true
+      distinct: [$D*]
+      not_diode: true
+      excluded_by: [CM]
+
+  - tag: DIO
+    name: diode-connected
+    group: false
+    devices:
+      dev: {d: $G, g: $G}

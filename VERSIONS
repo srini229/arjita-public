@@ -1,0 +1,10 @@
+# Where this repository was taken from: the full Arjita repository's working
+# tree (its committed files plus the changes not yet committed there), cut down
+# to what the tools need to run. Changes made here since are listed in
+# README.md ("What differs from the full repository").
+arjita  branch feat/demo-fixes-parallel-cells  commit 77291e13800737631ea3fc9c7854a740e8fbe557 + uncommitted changes, 2026-11-26
+# and where the full repository's parts came from
+placer  signal_flow_placer  branch feat/arjita-bundle         commit f0aca8959b0fe31a9e6a9e0a15e7de52cbb61239
+router  hanan_router        branch expt/klayout_integration   commit a1c1fdba07c5405edf982a72438b0ac7fb2112e7 (snapshot 0807985, synced)
+gui     signal_flow_placer  branch feat/arjita-bundle         commit f0aca8959b0fe31a9e6a9e0a15e7de52cbb61239  (bench/circuits/arjita_bundle, bin/arjita*)
+docker  ee5311_image/arjita  branch main                       commit 3fb7a36c40f8ccbd1dcab9fa74fb01fff4a022b3 + edits

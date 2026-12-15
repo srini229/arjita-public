@@ -1,0 +1,410 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<klayout-macro>
+ <description>Route Net</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>false</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut>Ctrl+Shift+M</shortcut>
+ <show-in-menu>true</show-in-menu>
+ <group-name>arjita_route</group-name>
+ <menu-path>arjita_menu>end("Arjita").end</menu-path>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+
+# Complete a broken net on the currently open layout with hanan_router.
+#
+# Select one or more shapes belonging to the net you want finished (any
+# fragment works -- doesn't have to be labelled itself, as long as its own
+# physically-connected island reaches a net-name label somewhere) and run
+# this. It resolves the net from your selection, finds every
+# physically-disjoint island of that net anywhere in the cell hierarchy --
+# see hanan_router/bin/klayout_autocomplete.py for the actual algorithm --
+# routes between them if there is more than one, and paints the result
+# straight into the live layout. A net already in one piece is reported and
+# left untouched.
+#
+# This macro is deliberately thin: all the real logic lives in
+# klayout_autocomplete.py, which is tested headlessly
+# (hanan_router/test/test_klayout_gui_complete.py) exactly so this file
+# doesn't have to be trusted on its own -- it only wires the GUI (here, just
+# turning a selection into world points) to a function already proven
+# correct.
+
+import importlib, os, shutil, sys, tempfile
+import pya
+from pya import Qt, QDialog, QDialogButtonBox, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, QLineEdit
+
+DEFAULT_CORRIDOR_PITCH = 4  # matches Net.cpp's own RSMT_CORRIDOR_PITCHES default
+DEFAULT_GUIDE_WEIGHT = 0    # >0 pulls the route onto the drawn line (NDR corridor_guide_weight)
+
+# the router's modules this macro uses, dependencies first
+ROUTER_MODULES = ("klayout_autocomplete", "klayout_net_actions")
+
+# ---- router lookup: identical in every router macro (test/test_klayout_macro_lookup.py) ----
+# This macro's own repository first: <repo>/router/klayout/pymacros/<this>
+# (a symlink in ~/.klayout/pymacros is followed) -> <repo>/router/bin and
+# <repo>/router/hanan_router. $HANAN_ROUTER_DIR and the hanan_router on $PATH
+# are only fallbacks (a copied macro, the image): a shell that still points
+# them at an older checkout cannot shadow this one's newer modules.
+_MACRO_FILE = globals().get("__file__")
+OWN_ROUTER_DIR = (os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(_MACRO_FILE)), "..", ".."))
+                  if _MACRO_FILE else None)
+
+
+def _find_router():
+    """This repository's hanan_router, else the one on $PATH, else
+    $HANAN_ROUTER_DIR/hanan_router: the first executable one, or None."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    for c in (os.path.join(OWN_ROUTER_DIR, "hanan_router") if OWN_ROUTER_DIR else None,
+              shutil.which("hanan_router"), os.path.join(d, "hanan_router") if d else None):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.realpath(c)
+    return None
+
+
+def _router_dirs(router_bin):
+    """Where the router's Python modules are looked for, in order: this
+    repository's router/bin, $HANAN_ROUTER_DIR/bin (or the dir itself), then
+    beside the router binary (bin/, or the binary's own dir)."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    rd = os.path.dirname(router_bin) if router_bin else None
+    out = []
+    for c in (os.path.join(OWN_ROUTER_DIR, "bin") if OWN_ROUTER_DIR else None,
+              os.path.join(d, "bin") if d else None, d, os.path.join(rd, "bin") if rd else None, rd):
+        if c and os.path.normpath(c) not in out:
+            out.append(os.path.normpath(c))
+    return out
+
+
+def _import_router(names, router_bin):
+    """(modules, None): `names` (dependencies first) imported from the first
+    of _router_dirs() that has every one of them -- reloaded each time, as
+    KLayout keeps one Python for the whole session, and never a copy loaded
+    earlier from another directory. Or (None, why): which module failed and
+    its error, or which files each directory tried lacks."""
+    tried = _router_dirs(router_bin)
+    found = [c for c in tried if all(os.path.isfile(os.path.join(c, n + ".py")) for n in names)]
+    if not found:
+        lines = [f"  {c}: no " + ", ".join(n + ".py" for n in names
+                                           if not os.path.isfile(os.path.join(c, n + ".py")))
+                 for c in tried] or ["  (none: no router beside this macro, none on $PATH, "
+                                     "$HANAN_ROUTER_DIR unset)"]
+        return None, ("the router's Python modules (" + ", ".join(n + ".py" for n in names)
+                      + ") are not all in any directory tried:\n" + "\n".join(lines)
+                      + "\nSet $HANAN_ROUTER_DIR to the router directory of an Arjita checkout.")
+    bindir = found[0]
+    if bindir in sys.path:
+        sys.path.remove(bindir)
+    sys.path.insert(0, bindir)       # first: no older checkout on sys.path shadows it
+    mods = []
+    for n in names:
+        try:
+            m = sys.modules.get(n)
+            if m is not None and os.path.dirname(os.path.realpath(getattr(m, "__file__", None) or "")) \
+                    != os.path.realpath(bindir):
+                del sys.modules[n]   # loaded from another directory earlier this session
+                m = None
+            mods.append(importlib.reload(m) if m is not None else importlib.import_module(n))
+        except Exception as e:       # ImportError, or the module itself failing
+            return None, f"importing {n} from {bindir} failed: {type(e).__name__}: {e}"
+    return mods, None
+# ---- end router lookup ----
+
+
+router_bin = _find_router()
+# Reloaded on every run (see _import_router): KLayout keeps one Python for
+# the session and sfp_place.tcl reuses one KLayout across xschem saves, so
+# an edited module takes effect on the next click without a restart.
+_mods, IMPORT_PROBLEM = _import_router(ROUTER_MODULES, router_bin)
+ka, na = _mods or (None, None)
+
+# $HANAN_LAYERS_JSON, else the placer's sky130 layers beside this router in
+# the unified Arjita repository (<repo>/router/klayout/pymacros/<this> ->
+# <repo>/placer/bench/primitives/lib; a symlinked macro is followed)
+LAYERS_JSON = os.environ.get("HANAN_LAYERS_JSON") or os.path.normpath(os.path.join(
+    os.path.dirname(os.path.realpath(globals().get("__file__") or ".")), "..", "..", "..",
+    "placer", "bench", "primitives", "lib", "sky130.layers.json"))
+
+
+def _say(text):
+    """`text` on stdout as "route: " lines -- the Arjita launcher's KLayout tab
+    shows them (ka.say; a plain print when the module is missing)."""
+    if ka is not None:
+        ka.say(text)
+        return
+    try:
+        print(f"route: {text}", flush=True)
+    except Exception:
+        pass
+
+
+def _warn(text):
+    _say(text)
+    pya.MessageBox.warning("Complete Net", text, pya.MessageBox.Ok)
+
+
+def _status(text, ms):
+    _say(text)
+    pya.Application.instance().main_window().message(text, ms)
+
+
+class CorridorOptionDialog(QDialog):
+    """One checkbox, asked before routing runs -- same QDialog/QCheckBox/
+    QDialogButtonBox pattern as run_lvs.lym's LVSDialog, for a consistent
+    look with the other macros in this environment. Works for any
+    fragment count: Net::rsmtCorridor()'s corridor_topology bloats the
+    drawn path's own centreline, and every fragment already gets its own
+    bloated bubble unconditionally regardless of topology source -- so
+    the path just needs to pass near enough each fragment to reach it,
+    not touch it exactly or act as an explicit endpoint."""
+
+    def __init__(self, parent, net_name, n_fragments, has_waypoints, own_corridor=False):
+        QDialog.__init__(self)
+        self.parent = parent
+        self.setWindowTitle("Complete Net")
+        if parent is not None:
+            self.move(parent.geometry.center())
+
+        layout = QVBoxLayout()
+        layout.addWidget(QLabel(f"Net: {net_name}  ({n_fragments} fragment(s))"))
+
+        # the corridor drawn for this net (Arjita > Create Corridor), else the nearest free one
+        self.checkbox = QCheckBox(f"Use the corridor drawn for {net_name} on layer 996/0" if own_corridor
+                                  else "Use corridor drawn on layer 996/0")
+        self.checkbox.setCheckState(Qt.Checked if has_waypoints else Qt.Unchecked)
+        self.checkbox.setEnabled(has_waypoints)
+        layout.addWidget(self.checkbox)
+
+        if not has_waypoints:
+            note = QLabel("No corridor is drawn on layer 996/0 for this net -- routes normally.")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+
+        # Corridor pitch: how many multiples of the routing layer's own
+        # pitch the corridor bloats by (NDR's per-net "corridor_pitch",
+        # Net.cpp's RSMT_CORRIDOR_PITCHES otherwise) -- wider finds more
+        # room to route in but confines the net less tightly to what was
+        # drawn/computed; narrower is the reverse. Left enabled even with
+        # nothing drawn: it also widens the auto -rsmt corridor when no
+        # corridor_topology is used at all, not just a clicked one.
+        pitch_row = QHBoxLayout()
+        pitch_row.addWidget(QLabel("Corridor pitch (x layer pitch):"))
+        self.pitch_edit = QLineEdit(str(DEFAULT_CORRIDOR_PITCH))
+        pitch_row.addWidget(self.pitch_edit)
+        layout.addLayout(pitch_row)
+
+        # Pull toward the drawn line, per unit length, in multiples of the
+        # wire's own cost per pitch of deviation. 0 = walls only. This is
+        # how a corridor tighter than one pitch is asked for.
+        guide_row = QHBoxLayout()
+        guide_row.addWidget(QLabel("Guide weight (0 = walls only):"))
+        self.guide_edit = QLineEdit(str(DEFAULT_GUIDE_WEIGHT))
+        guide_row.addWidget(self.guide_edit)
+        layout.addLayout(guide_row)
+
+        self.buttonBox = QDialogButtonBox(self)
+        self.ok = self.buttonBox.addButton(QDialogButtonBox.Ok)
+        self.cancel = self.buttonBox.addButton(QDialogButtonBox.Cancel)
+        self.ok.clicked(lambda button: self.accept())
+        self.cancel.clicked(lambda button: self.reject())
+        layout.addWidget(self.buttonBox)
+        self.setLayout(layout)
+
+    def use_corridor(self):
+        return self.checkbox.isEnabled() and self.checkbox.checkState == Qt.Checked
+
+    def corridor_guide_weight(self):
+        try:
+            w = float(self.guide_edit.text.strip())
+        except (ValueError, AttributeError):
+            return None
+        return w if w > 0 else None
+
+    def corridor_pitch(self):
+        """int > 0, or None (router's own default) for anything that
+        doesn't parse -- an invalid/empty entry is treated as "leave it
+        alone", not an error worth blocking routing over."""
+        try:
+            p = int(self.pitch_edit.text.strip())
+        except (ValueError, AttributeError):
+            return None
+        return p if p > 0 else None
+
+mw = pya.Application.instance().main_window()
+view = pya.LayoutView.current()
+if view is None:
+    _warn("No layout is open.")
+    sys.exit(0)
+
+cv = view.active_cellview()
+if cv is None or not cv.is_valid():
+    _warn("No active cell view.")
+    sys.exit(0)
+
+# KLayout opens a layout non-editable ("viewer mode") by default when it's
+# loaded from the command line or File > Open -- cell.shapes().insert() then
+# raises "No undo/redo support on non-editable shape lists", confirmed
+# directly. Editable mode is a per-application, not per-view, setting.
+if not pya.Application.instance().is_editable():
+    _warn("This layout is open in viewer (read-only) mode, so nothing can be "
+        "painted back into it.\n\nSwitch to editor mode (the button at the "
+        "left of the toolbar, or restart klayout with -e) and try again.")
+    sys.exit(0)
+
+layout = cv.layout()
+cell = cv.cell
+
+if router_bin is None:
+    _warn("hanan_router not found: not built beside this macro "
+          f"({OWN_ROUTER_DIR or 'its location is unknown'}), not on $PATH, and "
+          f"$HANAN_ROUTER_DIR ({os.environ.get('HANAN_ROUTER_DIR') or 'unset'}) has none. "
+          "Build it (make in the router directory) or set $HANAN_ROUTER_DIR "
+          "in the environment KLayout is launched from.")
+    sys.exit(0)
+if ka is None:
+    _warn(f"The router's modules could not be loaded: {IMPORT_PROBLEM}")
+    sys.exit(0)
+if not os.path.isfile(LAYERS_JSON):
+    _warn(f"layers.json not found at {LAYERS_JSON} -- set $HANAN_LAYERS_JSON to the "
+        "one for this design's technology.")
+    sys.exit(0)
+
+# The nets behind the canvas selection (a shape's route tag first, else the
+# label its metal reaches -- bin/klayout_net_actions.py). With no shapes
+# picked, fall back to the nets selected in the docked Nets panel. Canvas
+# shapes win when both are present -- the more deliberate, local choice.
+app = pya.Application.instance()
+picks = na.picks_from_view(view, cv.index())
+names, unresolved = na.nets_of_selection(layout, cell, LAYERS_JSON, picks)
+names = set(names)
+_dock = getattr(app, "_arjita_net_dock", None)
+if not picks and _dock is not None and _dock.isVisible():
+    names = set(app._arjita_net_panel.selected())
+
+if not picks and not names:
+    _warn("Select one or more shapes on the broken net, or a net in the Nets "
+        "panel (Arjita > Nets Panel), then run this again.")
+    sys.exit(0)
+if not names:
+    _warn("None of the selected shapes reach a net-name label anywhere in "
+        "their own connected metal -- select a shape closer to (or on) a "
+        "labelled fragment of the net.")
+    sys.exit(0)
+metals, labels, vias, _draw, _widths = ka.load_layers(LAYERS_JSON)
+if len(names) > 1:
+    # Several nets (selected in the Nets panel, or canvas shapes spanning
+    # nets): route them together in one router pass, like Route All Nets but
+    # restricted to these. Nets already in one piece are skipped.
+    multi = sorted(names)
+    frags = {n: len(ka.net_islands(layout, cell, metals, labels, vias, n)[0]) for n in multi}
+    broken = [n for n in multi if frags[n] > 1]
+    if not broken:
+        _status(f"{', '.join(multi)}: already connected -- nothing to do.", 5000)
+        sys.exit(0)
+    dialog = CorridorOptionDialog(mw, ", ".join(broken), sum(frags[n] for n in broken),
+                                  bool(ka.read_waypoints(layout, cell))
+                                  or any(n in ka.net_corridor_paths(layout, cell) for n in broken))
+    dialog.setWindowTitle(f"Route {len(broken)} Nets")
+    if not dialog.exec_():
+        sys.exit(0)
+    _say(f"routing {', '.join(broken)} in one hanan_router pass")
+    view.transaction("route nets " + ", ".join(broken))
+    try:
+        with tempfile.TemporaryDirectory() as work_dir:
+            results = ka.complete_nets_on_layout(
+                layout, cell, LAYERS_JSON, broken, router_bin, work_dir,
+                corridor_pitch=dialog.corridor_pitch(),
+                corridor_guide_weight=dialog.corridor_guide_weight(),
+                # the live placement's matched net pairs, routed as mirror images, and
+                # its self-symmetric nets, each routed as its own mirror image
+                symmetric_nets=ka.symmetric_nets_from_placement(
+                    getattr(pya.Application.instance(), "_sfp_placement_json", None)),
+                self_symmetric_nets=ka.self_symmetric_nets_from_placement(
+                    getattr(pya.Application.instance(), "_sfp_placement_json", None)),
+                # the router's full log is kept beside the layout's file (ka.route_log_dir)
+                layout_path=cv.filename() or None)
+    finally:
+        view.commit()
+    status = {n: results.get(n, {}).get("status") for n in broken}
+    done = [n for n, st in status.items() if st == "completed"]
+    left = [f"{n} ({st})" for n, st in status.items() if st != "completed"]
+    summary = f"{len(done)} of {len(broken)} net(s) completed" + (f"; not completed: {', '.join(left)}" if left else ".")
+    for line in ka.result_lines({n: results.get(n, {"status": None}) for n in broken}):
+        _say(line)
+    if left:
+        _warn(summary)
+    else:
+        _status(summary, 8000)
+    _dock = getattr(app, "_arjita_net_dock", None)
+    if _dock is not None and _dock.isVisible():
+        app._arjita_net_panel.refresh()
+    sys.exit(0)
+net_name = next(iter(names))
+islands, _all_by_layer = ka.net_islands(layout, cell, metals, labels, vias, net_name)
+own_corridor = net_name in ka.net_corridor_paths(layout, cell)
+has_waypoints = own_corridor or bool(ka.read_waypoints(layout, cell))
+
+dialog = CorridorOptionDialog(mw, net_name, len(islands), has_waypoints, own_corridor)
+if not dialog.exec_():
+    sys.exit(0)
+use_corridor = dialog.use_corridor()
+corridor_pitch = dialog.corridor_pitch()
+corridor_guide_weight = dialog.corridor_guide_weight()
+
+# Opened before calling in, not just around the zoom: complete_net_on_layout
+# paints new shapes straight into `cell` internally, and that edit needs to
+# be inside the transaction to be one atomic, undoable action.
+_say(f"routing {net_name} ({len(islands)} pieces)")
+view.transaction("complete net")
+try:
+    with tempfile.TemporaryDirectory() as work_dir:
+        result = ka.complete_net_on_layout(
+            layout, cell, LAYERS_JSON, net_name, router_bin, work_dir,
+            waypoints_layer_spec=ka.WAYPOINT_LAYER if use_corridor else None,
+            corridor_pitch=corridor_pitch,
+            corridor_guide_weight=corridor_guide_weight,
+            layout_path=cv.filename() or None)
+        result["resolved_from_selection"] = True
+        if unresolved:
+            result["unresolved_points"] = unresolved
+finally:
+    view.commit()
+
+status = result["status"]
+net_name = result.get("net")
+# "no_net_found"/"ambiguous_selection" (complete_net_from_points' own
+# statuses) can't happen here any more -- net_name is already resolved,
+# and reported, before this point.
+if status == "already_connected":
+    _status(f"'{net_name}' is already one connected piece -- nothing to do.", 5000)
+elif status == "route_failed":
+    _say(ka.result_line(net_name, result))           # its log streamed above, live
+    pya.MessageBox.warning("Complete Net",
+        f"hanan_router failed to complete '{net_name}'.\n\n{result.get('log', '')[-2000:]}"
+        + (f"\n\nFull router log: {result['log_path']}" if result.get("log_path") else ""),
+        pya.MessageBox.Ok)
+elif status == "completed":
+    view.zoom_fit()
+    _status(
+        f"'{net_name}' completed: {result['islands_before']} pieces -> 1, "
+        f"{result['shapes_inserted']} shape(s) added.", 8000)
+else:  # still_broken -- routed something, but the net isn't one piece yet
+    _warn(f"'{net_name}' was {result['islands_before']} pieces; routing left it "
+        f"in {result['islands_after']} -- check for a spacing conflict or an "
+        "obstacle the router couldn't route around, and see the router's full log"
+        + (f": {result['log_path']}" if result.get("log_path") else "")
+        + " (set HANAN_VERBOSE=1 before starting KLayout for per-net detail).")
+
+# Keep the docked Nets panel (if open) in step with what was just routed.
+_dock = getattr(pya.Application.instance(), "_arjita_net_dock", None)
+if _dock is not None and _dock.isVisible():
+    pya.Application.instance()._arjita_net_panel.refresh()
+
+ ]]></text>
+</klayout-macro>

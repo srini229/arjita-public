@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+# gui/bin/arjita-gui -- the Arjita launcher: open a .arjita, work in xschem + KLayout, save back.
+import os
+import sys
+
+_GUI = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+# arjita_bundle (gui/) and the placer's `bench` package (arjita_link): the
+# placer beside gui/ (the unified layout), else $SFP_ROOT
+_PLACER = os.path.join(os.path.dirname(_GUI), "placer")
+if not os.path.isfile(os.path.join(_PLACER, "bench", "circuits", "arjita_link.py")):
+    _PLACER = os.environ.get("SFP_ROOT", _PLACER)
+for _p in (_PLACER, _GUI):
+    if _p in sys.path:
+        sys.path.remove(_p)
+    sys.path.insert(0, _p)
+from arjita_bundle.gui import main  # noqa: E402
+
+sys.exit(main(sys.argv[1:]))

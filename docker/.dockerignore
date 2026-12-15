@@ -1,0 +1,10 @@
+# Whitelist: only the staged committed-source tarballs and the files the
+# Dockerfile copies.
+*
+!Dockerfile
+!arjita-env.sh
+!src/placer.tar
+!src/router.tar
+!src/gui.tar
+!src/VERSIONS
+!patches/magic_lvs_to_lvsdb.patch

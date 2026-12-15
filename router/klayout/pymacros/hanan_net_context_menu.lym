@@ -1,0 +1,248 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<klayout-macro>
+ <description>Net context menu (Route / Delete routing / Shield / Route as Bus)</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>true</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut/>
+ <show-in-menu>false</show-in-menu>
+ <group-name/>
+ <menu-path/>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+
+# Right-click on the layout: "Route Selected Nets" and "Delete Routing of
+# Selected Nets" act on the nets behind the selected shapes (a shape's route
+# tag names its net; otherwise the net label its connected metal reaches).
+# "Shield Selected Nets..." (a hierarchical placement) puts lines of a quiet
+# net (VSS) beside the straps of each net's grid and re-routes that cell.
+# "Route Selected Nets as Bus..." routes the selected nets (two or more) as
+# one bus, in the order the dialog sets (hanan_route_bus.lym's dialog).
+# Select shapes first, then right-click anywhere in the view.
+#
+# KLayout 0.30 has no context menu on the layout canvas (its abstract menu
+# has one for the layer, cell, library and bookmark panels only), so a
+# plugin watches the view's mouse clicks: a right-click ON a selected shape
+# pops the two items up at the cursor. Anywhere else the click is KLayout's
+# own (a right-click recentres the view there).
+#
+# Runs at KLayout startup (autorun) and never opens a dialog then. The logic
+# is bin/klayout_net_actions.py, re-imported on every click so edits to it
+# take effect without restarting KLayout.
+
+import importlib, os, shutil, sys
+import pya
+
+ITEMS = (("Route Selected Nets", "route"),
+         ("Delete Routing of Selected Nets", "delete"),
+         ("Shield Selected Nets...", "shield"),
+         ("Route Selected Nets as Bus...", "bus"))
+# Shield re-routes a hierarchical cell through Route Hierarchy, the macro beside
+# this one (a flat cell: its grid again, then every net)
+ROUTE_MACRO = os.path.join(os.path.dirname(os.path.realpath(globals().get("__file__") or ".")),
+                           "hanan_route_hierarchy.lym")
+# $HANAN_LAYERS_JSON, else the placer's sky130 layers beside this router in
+# the unified Arjita repository (<repo>/router/klayout/pymacros/<this> ->
+# <repo>/placer/bench/primitives/lib; a symlinked macro is followed)
+LAYERS_JSON = os.environ.get("HANAN_LAYERS_JSON") or os.path.normpath(os.path.join(
+    os.path.dirname(os.path.realpath(globals().get("__file__") or ".")), "..", "..", "..",
+    "placer", "bench", "primitives", "lib", "sky130.layers.json"))
+
+
+# the router's modules this macro uses, dependencies first
+ROUTER_MODULES = ("klayout_autocomplete", "gen_pwr_grid", "klayout_pwr_grid", "klayout_trunk", "klayout_bus",
+                  "klayout_bus_split", "klayout_bus_tap", "klayout_bus_route", "klayout_hier_route", "klayout_net_actions")
+
+# ---- router lookup: identical in every router macro (test/test_klayout_macro_lookup.py) ----
+# This macro's own repository first: <repo>/router/klayout/pymacros/<this>
+# (a symlink in ~/.klayout/pymacros is followed) -> <repo>/router/bin and
+# <repo>/router/hanan_router. $HANAN_ROUTER_DIR and the hanan_router on $PATH
+# are only fallbacks (a copied macro, the image): a shell that still points
+# them at an older checkout cannot shadow this one's newer modules.
+_MACRO_FILE = globals().get("__file__")
+OWN_ROUTER_DIR = (os.path.normpath(os.path.join(os.path.dirname(os.path.realpath(_MACRO_FILE)), "..", ".."))
+                  if _MACRO_FILE else None)
+
+
+def _find_router():
+    """This repository's hanan_router, else the one on $PATH, else
+    $HANAN_ROUTER_DIR/hanan_router: the first executable one, or None."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    for c in (os.path.join(OWN_ROUTER_DIR, "hanan_router") if OWN_ROUTER_DIR else None,
+              shutil.which("hanan_router"), os.path.join(d, "hanan_router") if d else None):
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.realpath(c)
+    return None
+
+
+def _router_dirs(router_bin):
+    """Where the router's Python modules are looked for, in order: this
+    repository's router/bin, $HANAN_ROUTER_DIR/bin (or the dir itself), then
+    beside the router binary (bin/, or the binary's own dir)."""
+    d = os.environ.get("HANAN_ROUTER_DIR")
+    rd = os.path.dirname(router_bin) if router_bin else None
+    out = []
+    for c in (os.path.join(OWN_ROUTER_DIR, "bin") if OWN_ROUTER_DIR else None,
+              os.path.join(d, "bin") if d else None, d, os.path.join(rd, "bin") if rd else None, rd):
+        if c and os.path.normpath(c) not in out:
+            out.append(os.path.normpath(c))
+    return out
+
+
+def _import_router(names, router_bin):
+    """(modules, None): `names` (dependencies first) imported from the first
+    of _router_dirs() that has every one of them -- reloaded each time, as
+    KLayout keeps one Python for the whole session, and never a copy loaded
+    earlier from another directory. Or (None, why): which module failed and
+    its error, or which files each directory tried lacks."""
+    tried = _router_dirs(router_bin)
+    found = [c for c in tried if all(os.path.isfile(os.path.join(c, n + ".py")) for n in names)]
+    if not found:
+        lines = [f"  {c}: no " + ", ".join(n + ".py" for n in names
+                                           if not os.path.isfile(os.path.join(c, n + ".py")))
+                 for c in tried] or ["  (none: no router beside this macro, none on $PATH, "
+                                     "$HANAN_ROUTER_DIR unset)"]
+        return None, ("the router's Python modules (" + ", ".join(n + ".py" for n in names)
+                      + ") are not all in any directory tried:\n" + "\n".join(lines)
+                      + "\nSet $HANAN_ROUTER_DIR to the router directory of an Arjita checkout.")
+    bindir = found[0]
+    if bindir in sys.path:
+        sys.path.remove(bindir)
+    sys.path.insert(0, bindir)       # first: no older checkout on sys.path shadows it
+    mods = []
+    for n in names:
+        try:
+            m = sys.modules.get(n)
+            if m is not None and os.path.dirname(os.path.realpath(getattr(m, "__file__", None) or "")) \
+                    != os.path.realpath(bindir):
+                del sys.modules[n]   # loaded from another directory earlier this session
+                m = None
+            mods.append(importlib.reload(m) if m is not None else importlib.import_module(n))
+        except Exception as e:       # ImportError, or the module itself failing
+            return None, f"importing {n} from {bindir} failed: {type(e).__name__}: {e}"
+    return mods, None
+# ---- end router lookup ----
+
+
+IMPORT_PROBLEM = None
+
+
+def _net_actions():
+    """bin/klayout_net_actions.py (with the modules it uses), freshly
+    reloaded, or None -- why in IMPORT_PROBLEM."""
+    global IMPORT_PROBLEM
+    mods, IMPORT_PROBLEM = _import_router(ROUTER_MODULES, _find_router())
+    return mods[-1] if mods else None
+
+
+def _warn(title, text):
+    """A warning box, its text also on stdout as "nets: " lines (the Arjita
+    launcher's KLayout tab shows them).  Printing never raises."""
+    try:
+        for line in str(text).splitlines():
+            if line.strip():
+                print(f"nets: {line}", flush=True)
+    except Exception:
+        pass
+    pya.MessageBox.warning(title, text, pya.MessageBox.Ok)
+
+
+def _run(action):
+    router_bin = _find_router()
+    na = _net_actions()
+    if na is None:
+        _warn("Nets", f"Route / Delete routing: the router's modules could not be loaded: "
+                      f"{IMPORT_PROBLEM}")
+        return
+    if not os.path.isfile(LAYERS_JSON):
+        _warn("Nets", f"layers.json not found at {LAYERS_JSON} -- set "
+                               "$HANAN_LAYERS_JSON.")
+        return
+    if action == "shield":
+        try:
+            na.gui_shield(LAYERS_JSON, ROUTE_MACRO, router_bin=router_bin)
+        except Exception as e:           # a raised error in a menu reaches nobody
+            _warn("Shield", f"Shield failed: {type(e).__name__}: {e}")
+        return
+    if action == "bus":
+        try:
+            na.gui_route_bus(LAYERS_JSON, router_bin)
+        except Exception as e:           # a raised error in a menu reaches nobody
+            _warn("Route as Bus", f"Route as Bus failed: {type(e).__name__}: {e}")
+        return
+    view = pya.LayoutView.current()
+    cv = view.active_cellview() if view is not None else None
+    nets = []
+    if cv is not None and cv.is_valid():
+        nets, _unresolved = na.nets_of_selection(cv.layout(), cv.cell, LAYERS_JSON,
+                                                 na.picks_from_view(view, cv.index()))
+    na.gui_run(action, nets, router_bin, LAYERS_JSON)
+
+
+def _popup():
+    menu = pya.QMenu(pya.Application.instance().main_window())
+    for title, action in ITEMS:
+        a = menu.addAction(title)
+        a.triggered(lambda checked=False, action=action: _run(action))
+    menu.exec_(pya.QCursor.pos)
+
+
+def _on_selection(view, p):
+    """Whether the click point `p` (um) is on a selected shape, within ~4 pixels."""
+    na = _net_actions()
+    cv = view.active_cellview()
+    if na is None or cv is None or not cv.is_valid():
+        return False
+    dbu = cv.layout().dbu
+    tol = 4.0 / max(view.viewport_trans().mag, 1e-9) / dbu
+    return na.click_on_selection(na.picks_from_view(view, cv.index()), p.x / dbu, p.y / dbu, tol)
+
+
+class _NetMenu(pya.Plugin):
+    def __init__(self, view):
+        super().__init__()
+        self.view = view
+
+    def mouse_click_event(self, p, buttons, prio):
+        # 0.30.9 delivers a canvas click to this (never active) plugin with
+        # prio False only -- measured -- so either pass is accepted
+        if not (buttons & pya.ButtonState.RightButton) or not self.view.has_object_selection():
+            return False
+        if not _on_selection(self.view, p):
+            return False                  # KLayout's own right-click: recentre
+        _popup()
+        return True
+
+
+class _NetMenuFactory(pya.PluginFactory):
+    def __init__(self):
+        super().__init__()
+        self.has_tool_entry = False      # no toolbar mode: it only listens
+        self.register(-1000, "arjita_net_menu", "Net right-click menu")
+
+    def create_plugin(self, manager, root, view):
+        return _NetMenu(view)
+
+
+def _install():
+    app = pya.Application.instance()
+    if app.main_window() is None:       # batch mode (klayout -b / -z)
+        return
+    app._arjita_ctx_run = _run           # what the menu calls; the GUI check calls it too
+    app._arjita_ctx_popup = _popup       # the popup itself, for the GUI check (check_bus.sh)
+    # the GUI check's way in to Shield, with its answers given (no dialogs)
+    app._arjita_shield = lambda quiet, reroute: _net_actions().gui_shield(
+        LAYERS_JSON, ROUTE_MACRO, quiet=quiet, reroute=reroute, router_bin=_find_router())
+    if getattr(app, "_arjita_net_menu_factory", None) is None:
+        app._arjita_net_menu_factory = _NetMenuFactory()   # held: a dropped factory unregisters
+
+
+_install()
+]]></text>
+</klayout-macro>

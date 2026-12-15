@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "ldo",
+  "title": "LDO",
+  "order": 3,
+  "traits": [
+    "matched",
+    "power"
+  ],
+  "presets": {},
+  "setup": [
+    "detect",
+    "pass_gate_contacts",
+    "supply_pwr_grid"
+  ]
+}

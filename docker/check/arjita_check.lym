@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+
+<klayout-macro>
+ <description>Arjita image check (idle unless $ARJITA_CHECK_OUT is set)</description>
+ <version/>
+ <category>pymacros</category>
+ <prolog/>
+ <epilog/>
+ <doc/>
+ <autorun>true</autorun>
+ <autorun-early>false</autorun-early>
+ <shortcut/>
+ <show-in-menu>false</show-in-menu>
+ <group-name></group-name>
+ <menu-path></menu-path>
+ <interpreter>python</interpreter>
+ <dsl-interpreter-name/>
+ <text><![CDATA[
+import os
+_driver = os.environ.get("ARJITA_CHECK_DRIVER")
+if os.environ.get("ARJITA_CHECK_OUT") and _driver and os.path.isfile(_driver):
+    with open(_driver) as _f:
+        exec(compile(_f.read(), _driver, "exec"), {"__name__": "arjita_check", "__file__": _driver})
+]]></text>
+</klayout-macro>

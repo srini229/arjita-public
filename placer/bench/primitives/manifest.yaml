@@ -1,0 +1,221 @@
+# Devices for the two pipe-cleaner circuits (5T OTA, StrongARM comparator).
+# W/L in um; nf/m integers. gate_con_pos defaults to "alternating".
+devices:
+  - abstract: NFET_W1_L0P15
+    pcell: nfet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 1.0, l: 0.15, bulk: guard ring}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[1, 1]]
+  - abstract: NFET_W2_L0P15
+    pcell: nfet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 2.0, l: 0.15, bulk: guard ring}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[1, 1]]
+  - abstract: NFET_W1_L0P5
+    pcell: nfet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 1.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[1, 1], [2, 1]]
+  - abstract: PFET_W2_L0P15
+    pcell: pfet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 2.0, l: 0.15, bulk: guard ring}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[1, 1]]
+  - abstract: PFET_W4_L0P5
+    pcell: pfet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 4.0, l: 0.5, bulk: guard ring}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[1, 1]]
+  - abstract: NFET_W2_L0P5
+    pcell: nfet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 2.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: PFET_W2_L0P5
+    pcell: pfet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 2.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1], [4, 1]]
+  - abstract: NFET_W2_L0P3
+    pcell: nfet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 2.0, l: 0.3, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[4, 1]]
+  - abstract: NFET_W1_L0P3
+    pcell: nfet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 1.0, l: 0.3, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: PFET_W1_L0P2
+    pcell: pfet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 1.0, l: 0.2, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: PFET_W8_L0P5
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 8.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[4, 1]]
+  - abstract: RES_W0P35_L4P19
+    pcell: res_poly
+    kind: res
+    params: {type: sky130_fd_pr__res_generic_po, len: 4.19, w: 0.35, gr: true}
+    pins: {PLUS: PLUS, MINUS: MINUS}
+    variants: [[1, 1]]
+  - abstract: CAP_W2P5_L2P5
+    pcell: mim_cap
+    kind: cap
+    params: {type: sky130_fd_pr__model__cap_mim, l: 2.5, w: 2.5}
+    pins: {PLUS: PLUS, MINUS: MINUS}
+    variants: [[1, 1]]
+  - abstract: PFET_W40_L0P5
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 40.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[60, 1]]
+  - abstract: RES_W0P35_L711P7
+    pcell: res_poly
+    kind: res
+    params: {type: sky130_fd_pr__res_generic_po, len: 711.7, w: 0.35, gr: true}
+    pins: {PLUS: PLUS, MINUS: MINUS}
+    variants: [[1, 1]]
+  - abstract: RES_W0P35_L474P5
+    pcell: res_poly
+    kind: res
+    params: {type: sky130_fd_pr__res_generic_po, len: 474.5, w: 0.35, gr: true}
+    pins: {PLUS: PLUS, MINUS: MINUS}
+    variants: [[1, 1]]
+  - abstract: NFET_W0P42_L1
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 0.42, l: 1.0, bulk: guard ring}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[1, 1]]
+  - abstract: NFET_W1_L0P5_DIODE
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 1.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {G: G, S: S, B: B}
+    variants: [[2, 1]]
+    diode: true
+  - abstract: PFET_W2_L0P5_DIODE
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 2.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {G: G, S: S, B: B}
+    variants: [[2, 1]]
+    diode: true
+  - abstract: NFET_W2_L0P5_DIODE
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 2.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {G: G, S: S, B: B}
+    variants: [[2, 1]]
+    diode: true
+  - abstract: NFET_W0P42_L1_DIODE
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 0.42, l: 1.0, bulk: guard ring}
+    pins: {G: G, S: S, B: B}
+    variants: [[1, 1]]
+    diode: true
+  - abstract: PFET_W6_L2
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 6.0, l: 2.0, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: NFET_W2_L1_DIODE
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 2.0, l: 1.0, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {G: G, S: S, B: B}
+    variants: [[2, 1]]
+    diode: true
+  - abstract: RES_W0P35_L86P99
+    pcell: res_poly
+    kind: res
+    params: {type: sky130_fd_pr__res_generic_po, len: 86.99, w: 0.35, gr: true}
+    pins: {PLUS: PLUS, MINUS: MINUS}
+    variants: [[1, 1]]
+  - abstract: RES_W0P35_L177P93
+    pcell: res_poly
+    kind: res
+    params: {type: sky130_fd_pr__res_generic_po, len: 177.93, w: 0.35, gr: true}
+    pins: {PLUS: PLUS, MINUS: MINUS}
+    variants: [[1, 1]]
+  - abstract: NFET_W0P5_L0P5_DIODE
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 0.5, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {G: G, S: S, B: B}
+    variants: [[2, 1]]
+    diode: true
+# Matched-device groups. Each is a single leaf cell: nf=1 unit FETs placed on a
+# pitch per `patt`, a shared met1 source strap, and one wrapping guard ring that
+# supplies the B pin (which is why every unit is built with bulk: None).
+  - abstract: NFET_W0P5_L0P5
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 0.5, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: PFET_W1_L0P5_DIODE
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 1.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {G: G, S: S, B: B}
+    variants: [[2, 1]]
+    diode: true
+  - abstract: PFET_W1_L0P5
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 1.0, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: NFET_W0P5_L0P3
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 0.5, l: 0.3, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[4, 1], [2, 1]]
+  - abstract: PFET_W0P5_L0P2
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 0.5, l: 0.2, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: PFET_W0P665_L0P5
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 0.665, l: 0.5, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[60, 1]]
+  - abstract: PFET_W3_L2
+    pcell: pfet
+    kind: fet
+    params: {type: sky130_fd_pr__pfet_01v8, w: 3.0, l: 2.0, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {D: D, G: G, S: S, B: B}
+    variants: [[2, 1]]
+  - abstract: NFET_W1_L1_DIODE
+    pcell: nfet
+    kind: fet
+    params: {type: sky130_fd_pr__nfet_01v8, w: 1.0, l: 1.0, bulk: guard ring, gate_con_pos: top, inter_sd_l: 0.49}
+    pins: {G: G, S: S, B: B}
+    variants: [[2, 1]]
+    diode: true
+groups:
+  - abstract: DP_NFET_W2_L0P5
+    kind: diff_pair
+    unit: {pcell: nfet, params: {type: sky130_fd_pr__nfet_01v8, w: 2.0, l: 0.5, bulk: None}}
+    patt: "ABBA"
+    pins: {D1: D1, G1: G1, S: S, D2: D2, G2: G2, B: B}
+    variants: [[1, 1]]
+  - abstract: CM_NFET_W4_L1_1x1
+    kind: current_mirror
+    unit: {pcell: nfet, params: {type: sky130_fd_pr__nfet_01v8, w: 4.0, l: 1.0, bulk: None}}
+    patt: "AB"
+    pins: {IN: IN, OUT: OUT, S: S, B: B}
+    variants: [[1, 1]]
